@@ -110,22 +110,28 @@ end
 
 local function hook(event, line)
   if busy then return end
-  local info = debug.getinfo(2, 'S')
+  local info = debug.getinfo(2, 'Sf')
   local rel = info and rel_of(info.source)
   if not rel then return end
   busy = true
   local d = depth()
+  -- LuaJIT reports a line again when a call made on it returns: the line is
+  -- still running.
+  local same = pending[d]
+  local continues = event == 'line' and same and same.line == line and same.func == info.func
   -- What ran at this depth has finished; what ran deeper has returned.
   for at, item in pairs(pending) do
     if at > d then finish(item); pending[at] = nil
-    elseif at == d then finish(item, snapshot(2, item.names)); pending[at] = nil end
+    elseif at == d and not continues then finish(item, snapshot(2, item.names)); pending[at] = nil end
   end
+  if continues then busy = false; return end
   local anchor = event == 'line' and watch[rel][line]
   if anchor then
     seq = seq + 1
     counts[anchor] = counts[anchor] + 1
     local names = names_of(rel, line)
-    pending[d] = {anchor = anchor, seq = seq, iteration = counts[anchor], names = names, before = snapshot(2, names)}
+    pending[d] = {anchor = anchor, seq = seq, iteration = counts[anchor], names = names, before = snapshot(2, names),
+      line = line, func = info.func}
     last = pending[d]
   end
   busy = false

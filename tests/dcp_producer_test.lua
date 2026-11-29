@@ -37,13 +37,16 @@ git('checkout', '-q', '-b', 'feature')
 vim.fn.writefile({
   'local M = {}',
   'function M.total(subtotal, discount)',
-  '  local capped = math.min(discount, subtotal)',
+  -- A call to Lua code on a changed line: LuaJIT reports the line again
+  -- when the call returns, and that is still one execution.
+  '  local capped = math.min(discount, M.limit(subtotal))',
   "  if capped == subtotal then print('discount capped at ' .. capped) end",
   '  return subtotal - capped',
   'end',
   'function M.unused(x)',
   '  return x * 2',
   'end',
+  'function M.limit(x) return x end',
   'return M',
 }, root .. '/lua/calc.lua')
 git('commit', '-q', '-am', 'cap the discount')
