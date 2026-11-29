@@ -446,6 +446,20 @@ function M.jump(direction, win)
   return true
 end
 
+-- Put the cursor on the row that shows line `number` of the new file.
+function M.show_line(win, number)
+  local view = view_in(win)
+  if not view or not number then return false end
+  for row, line in ipairs(view.meta) do
+    if line.new == number then
+      vim.api.nvim_win_set_cursor(win, {row, 0})
+      vim.api.nvim_win_call(win, function() vim.cmd('normal! zz') end)
+      return true
+    end
+  end
+  return false
+end
+
 -- Open the file itself over its diff, at the line the cursor is on.
 function M.open_file(win)
   win = win or vim.api.nvim_get_current_win()

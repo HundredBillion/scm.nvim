@@ -1,6 +1,7 @@
 local M = {}
 local core, model, scope = require('scm.core'), require('scm.model'), require('scm.scope')
 local active, options
+local ask_stories
 local function ui_snapshot(state)
   local ui = state.ui
   return {mode=ui.mode, folded=ui.folded, cursor=ui.cursor,
@@ -32,6 +33,7 @@ local function refresh(state, request)
     deliver = function(entries, err)
       if not err then state.entries = entries end
       state.error = err
+      if state.ui.mode == 'story' then ask_stories(state) end
       render(state)
       -- What a diff on screen compares may be what just changed.
       require('scm.diff').reload()
@@ -277,7 +279,8 @@ local function select_parent(state, index)
 end
 local function menu(state)
   local items = {
-    {state.ui.mode == 'tree' and 'View as List' or 'View as Tree', 'view'},
+    {({list='View as Tree', tree=options.story and 'View as Story' or 'View as List', story='View as List'})[state.ui.mode]
+      or 'View as Tree', 'view'},
     {'Refresh', 'refresh'}, {'Commit', 'commit'},
     {'Stage All Changes', 'stage_all'}, {'Unstage All Changes', 'unstage_all'},
     {'Explainers…', 'explainers'},
@@ -298,6 +301,38 @@ local function open_file(state, row)
   end
   editor(state)
   vim.cmd.edit(vim.fn.fnameescape(row.file))
+end
+-- Where the reader is in a repository's Story.
+local function reading_of(state, path)
+  state.ui.reading[path] = state.ui.reading[path] or {chapters={}}
+  return state.ui.reading[path]
+end
+-- Ask the Story source for each repository's Story, once per repository and
+-- commit. Each one is listed as it arrives.
+function ask_stories(state)
+  if not options.story then return end
+  for _, entry in ipairs(state.entries) do
+    local key = entry.path .. '@' .. tostring(entry.head or '')
+    if not state.asked[key] then
+      state.asked[key] = true
+      options.story(entry, vim.schedule_wrap(function(raw)
+        if active ~= state then return end
+        state.ui.stories[entry.path] = require('scm.story').normalise(raw)
+        render(state, true)
+      end))
+    end
+  end
+end
+-- Make a Step the one being read, and show its line in its diff.
+local function read_step(state, row)
+  local entry, step = row.entry, row.step
+  reading_of(state, entry.path).current = step.id
+  render(state, true)
+  if not step.path then return end
+  editor(state)
+  local win = vim.api.nvim_get_current_win()
+  require('scm.diff').open({repo=entry.path, path=step.path, file=entry.path .. '/' .. step.path, group='committed',
+    base=entry.comparison_base}, function() require('scm.diff').show_line(win, step.line) end)
 end
 -- Actions that belong to typing in the commit box. Anything else ends it.
 local EDITING = {edit=true, edit_end=true, edit_next=true, commit=true}
@@ -328,8 +363,18 @@ local function action(state, name, index, arg)
     vim.notify('SCM: No file explorer is connected, so there\'s nothing to open. See "Connecting a file explorer" in the README.',
       vim.log.levels.INFO)
   elseif name == 'view' then
-    state.ui.mode = state.ui.mode == 'tree' and 'list' or 'tree'
+    -- List, then tree, then the Story when something can tell one.
+    local next_mode = {list='tree', tree=options.story and 'story' or 'list', story='list'}
+    state.ui.mode = next_mode[state.ui.mode] or 'list'
+    if state.ui.mode == 'story' then ask_stories(state) end
     render(state)
+  elseif name == 'stack' then
+    local entry = repository(state, row)
+    if entry and state.ui.mode == 'story' then
+      local reading = reading_of(state, entry.path)
+      reading.full = not reading.full or nil
+      render(state, true)
+    end
   elseif name == 'fold' then
     state.ui.folded = not state.ui.folded
     render(state)
@@ -359,6 +404,11 @@ local function action(state, name, index, arg)
       if name == 'open' then begin_edit(state, row.entry) end
     elseif row.kind == 'button' then
       if name == 'open' then commit(state, row.entry) end
+    elseif row.kind == 'chapter' then
+      if name == 'collapse' and not row.expanded then select_parent(state, state.selected); return end
+      reading_of(state, row.entry.path).chapters[row.id] = name == 'expand' or (name == 'open' and not row.expanded)
+      render(state, true)
+    elseif row.kind == 'step' and name == 'open' then read_step(state, row)
     elseif row.expanded ~= nil then
       if name == 'collapse' and not row.expanded then select_parent(state, state.selected); return end
       -- "open" toggles; "expand" and "collapse" say which way.
@@ -390,8 +440,9 @@ function M.toggle()
   -- Start from what Core last saw for this root so the rows show before git answers.
   local state = {root=root, tab=vim.api.nvim_get_current_tabpage(), editor=vim.api.nvim_get_current_win(),
     entries=core.cached(root) or {}, selected=1,
+    asked={},
     ui={mode=options.view == 'tree' and 'tree' or 'list', collapsed={}, messages={}, folded=false,
-      limit=options.group_limit, layers=options.layers}}
+      limit=options.group_limit, layers=options.layers, stories={}, reading={}}}
   active = state
   local function on_action(name, index, arg) action(state, name, index, arg) end
   local docked = false
@@ -430,6 +481,10 @@ end
 function M.setup(opts)
   M.close()
   options = vim.tbl_deep_extend('force', core.defaults, {renderer='auto', width=36}, opts or {})
+  -- A branch's Story comes from its DCP data unless setup gives another
+  -- source, or false for none.
+  if options.story == nil then options.story = require('scm.dcp').story
+  elseif options.story == false then options.story = nil end
   assert(options.layers == nil or type(options.layers) == 'table' or type(options.layers) == 'function',
     'SCM option layers must be a list of Layers or a function')
   local function highlights()
@@ -439,7 +494,15 @@ function M.setup(opts)
     ScmCommitted={fg='#75beff'}, ScmConflict={fg='#e4676b'},
     ScmDescription={fg='#8c8c8c'}, ScmPlaceholder={fg='#8c8c8c', italic=true}, ScmInput={fg='#cccccc'},
     ScmButton={bg='#007ca4', fg='#ffffff'}, ScmCount={fg='#ffffff', bg='#0080a2'},
-    ScmStrike={strikethrough=true}}) do
+    ScmStrike={strikethrough=true},
+    -- The Story: quiet guide lines, the path to the step being read in blue,
+    -- and that step in a light blue box.
+    ScmStoryGuide={fg='#4b4f57'}, ScmStoryPath={fg='#73ade9'}, ScmStoryName={fg='#c0c4cc'},
+    ScmStoryRead={fg='#8fbf7a'}, ScmStoryUnread={fg='#8c8c8c'}, ScmStoryProcess={fg='#7fc9c0'},
+    ScmStoryContext={fg='#6b6f77'}, ScmStoryOutput={fg='#7fc9c0', italic=true},
+    ScmStoryNow={fg='#8cbcf0', bg='#22344d', bold=true}, ScmStoryNowDot={fg='#73ade9', bg='#22344d'},
+    ScmStoryGist={fg='#a0a6b0', italic=true}, ScmStoryDone={fg='#8fbf7a'}, ScmStoryWarn={fg='#d9a35c'},
+    ScmStoryLoop={fg='#8c8c8c'}}) do
     value.default=true
     vim.api.nvim_set_hl(0, name, value)
   end

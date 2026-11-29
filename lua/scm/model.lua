@@ -2,6 +2,7 @@
 -- Rows are presentation-neutral: a Renderer decides how each kind is drawn.
 local M = {}
 local layers = require("scm.layers")
+local Story = require("scm.story")
 
 -- Git's `status --porcelain=v2` documents exactly 7 unmerged XY codes; any of
 -- them means an active, unresolved conflict on that file.
@@ -229,7 +230,10 @@ local function repo_row(add, e, collapsed)
 end
 
 -- Flatten Repo Entries into the rows of the Panel. `ui` is presentation state:
---   mode       "list" (default) or "tree"
+--   mode       "list" (default), "tree", or "story": the Committed group tells
+--              the branch's Story, when there is one, instead of listing files
+--   stories    repository path -> its Story (see scm.story)
+--   reading    repository path -> where the reader is in its Story
 --   collapsed  row id -> true for a collapsed repository, Change Group or directory
 --   messages   repository path -> the commit message being typed
 --   folded     true hides every row, as collapsing the "Changes" section does
@@ -321,7 +325,22 @@ function M.rows(entries, ui)
               members[i] = { path = f.path, fentry = f, badge = badge, gone = gone }
             end
           end
-          if group_open and mode == "tree" then
+          local story = mode == "story" and group.key == "committed" and (ui.stories or {})[e.path]
+          if group_open and story then
+            local reading = (ui.reading or {})[e.path] or {}
+            for _, row in ipairs(Story.rows(story, reading, { depth = base + 1, path = e.path })) do
+              row.entry = e
+              add(row)
+            end
+            hidden = 0
+          elseif group_open and mode == "story" and group.key == "committed" then
+            -- No Story yet: say so, and list the files as usual.
+            add({ id = "nostory:" .. e.path, kind = "note", depth = base + 1, entry = e,
+              label = "No Story for this branch yet" })
+            for _, f in ipairs(members) do
+              file_row(add, e, group.key, f, base + 1, false)
+            end
+          elseif group_open and mode == "tree" then
             tree_rows(add, e, group.key, members, base + 1, collapsed)
           elseif group_open then
             for _, f in ipairs(members) do

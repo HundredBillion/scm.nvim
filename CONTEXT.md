@@ -163,6 +163,25 @@ The drawing of how a line gets run: the functions on the way to it, in lanes
 that are moments in time (right away, later, outside the program).
 _Avoid_: call stack, stack trace, call graph
 
+**Story**:
+A branch's change told in the order it runs: one line saying what it does,
+then Chapters. In the story View Mode it is listed in place of the Committed
+files. It comes from a Story source, such as a DCP record, and is the same
+whichever source told it.
+_Avoid_: summary, walkthrough, tour (a Review's Tour is one file's)
+
+**Chapter**:
+One part of a Story: changes that belong together, listed as a call tree of
+Steps. Only the Chapter being read is open.
+_Avoid_: group (a Change Group), cohort, layer (a Layer)
+
+**Step**:
+One call in a Chapter's call tree, indented under the call that runs it, in
+the order it runs. A Step is changed code, unchanged code that joins changed
+calls (listed only in the full stack), another program it starts, or what the
+program printed there. The Step being read is the one the reader last opened.
+_Avoid_: node, frame, hop
+
 **Refresh**:
 Recalculation of Repo Entries after relevant user activity. A Refresh targets
 the containing repository after a save, or all discovered repositories when the

@@ -54,6 +54,19 @@ single-child folders joined into one row. Switch with `t`, the list/tree
 button in the "Changes" header, or `view = "tree"` in `opts` to start in the
 tree.
 
+A third press of `t` tells the branch's Story in place of the Committed
+files: one line saying what the change does, then Chapters of changes that
+belong together, each an indented call tree in the order the code runs.
+`╰ ○ child_command` is a changed call not read yet, `●` one already read, `◌`
+another program it starts, and the call being read sits in a blue box with
+the lines leading to it lit. Enter on a call opens its diff at its line. `f`
+lists the full stack, with the unchanged calls in between. `×3` says a call
+ran three times and `⚠` that a changed line in it never ran in any test.
+
+A Story is read from the branch's DCP (Diff Context Protocol) data: a commit
+at `refs/dcp/<head>/<base>` in the repository, written by a DCP producer. A
+branch without one lists its files as usual.
+
 In the list, the Committed group reads down the tech stack: UI first, then
 API, Logic, Data, DB and System, and it ends at the lowest Layer the branch
 touches. Within a Layer files are in path order, and a Layer's tests follow its
@@ -110,7 +123,8 @@ require("scm").setup({
 | `x` | Discard the changes to a file under Changes, after confirming. |
 | `c` | Type a commit message. |
 | Ctrl-Enter (⌘Enter in the dock) | Commit. |
-| `t` | Switch between list and tree. |
+| `t` | Switch between list, tree and the branch's Story. |
+| `f` | In the Story, list the full stack, or only the changed calls again. |
 | `m` | Open the menu: view, refresh, commit, stage all, unstage all. |
 | `r` | Refresh. |
 | Escape | Return to the editor. |
@@ -278,6 +292,7 @@ than your colour scheme's own.
 | `native.colors` | VS Code dark | Overrides for native colour roles such as `background`, `foreground`, `button_background` and `count_background`. |
 | `native.icon_theme` | found automatically | A directory holding an unpacked VS Code file-icon theme, or `false` for plain icons. |
 | `review` | on | How a diff explains itself; see above. `false` turns it off. |
+| `story` | DCP data | Where a branch's Story comes from: `function(entry, done)` calling `done(story)` or `done(nil)`; `false` turns the Story off. |
 | `confirm` | Neovim's prompt | `function(message, choices)` returning true to proceed; replaces the discard and stage-all prompts. |
 
 File icons come from a VS Code file-icon theme. With none named, SCM uses the
