@@ -73,7 +73,7 @@ require('dcp.story').store(root, {
     {name = 'calc_test', context = true, children = {
       {name = 'total', path = 'lua/calc.lua', line = 2, last = 5},
     }},
-  }}, {title = 'A helper', calls = {{name = 'unused', path = 'lua/calc.lua', line = 7, last = 8}}}},
+  }}, {title = 'A helper', calls = {{name = 'unused', path = 'lua/calc.lua', line = 8}}}},
   lines = {{path = 'lua/calc.lua', line = 3, gist = 'Caps the discount at the subtotal.',
     before = 'The discount was used as given.'},
     {path = 'lua/calc.lua', line = 8, gist = 'Doubles x.', predicted = {when = 'x = 2', values = {{name = 'x', value = '2'}}}}},
@@ -94,7 +94,7 @@ assert(steps[1].name == 'calc_test' and steps[1].kind == 'context', 'the test is
 assert(steps[2].name == 'total' and steps[2].kind == 'changed' and steps[2].line == 2 and steps[2].runs == 3,
   'a changed call ran three times: ' .. vim.inspect(steps[2]))
 local helper = story.chapters[2].steps[1]
-assert(helper.untested == 1, 'a changed line no test reached is counted: ' .. vim.inspect(helper))
+assert(helper.untested == 1, 'a step no test reaches is marked: ' .. vim.inspect(helper))
 
 -- Every line's Facts read back.
 local facts = assert(wait(require('scm.dcp').facts), 'the trace reads back')

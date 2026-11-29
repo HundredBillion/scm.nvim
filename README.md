@@ -61,7 +61,7 @@ belong together, each an indented call tree in the order the code runs.
 another program it starts, and the call being read sits in a blue box with
 the lines leading to it lit. Enter on a call opens its diff at its line. `f`
 lists the full stack, with the unchanged calls in between. `×3` says a call
-ran three times and `⚠` that a changed line in it never ran in any test.
+ran three times and `⚠` that no test reaches it.
 
 A Story is read from the branch's DCP (Diff Context Protocol) data: a commit
 at `refs/dcp/<head>/<base>` in the repository, written by a DCP producer. A

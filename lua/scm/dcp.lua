@@ -80,13 +80,16 @@ local function tell(stored, place, untested, ran)
           local path, line = place(node.anchor)
           -- A call that does not say how often it ran ran as often as its
           -- busiest line.
+          local own = type(lines[node.step or '']) == 'table' and lines[node.step] or {}
           local missed, runs = 0, tonumber(node.count)
-          for _, anchor in ipairs(type(lines[node.step or '']) == 'table' and lines[node.step] or {}) do
+          for _, anchor in ipairs(own) do
             if untested[anchor] then missed = missed + 1 end
             if not node.count and ran[anchor] then runs = math.max(runs or 0, ran[anchor]) end
           end
+          -- A Step is untested when no test reaches any of its changed lines;
+          -- a line some branch of it skips is marked in the diff instead.
           steps[#steps + 1] = {id = node.step or node.id, name = node.name, depth = depth, kind = kind, path = path,
-            line = line, runs = runs, untested = missed > 0 and missed or nil}
+            line = line, runs = runs, untested = missed > 0 and missed == #own and missed or nil}
           walk(node.children, depth + 1)
         end
       end
