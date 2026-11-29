@@ -111,6 +111,30 @@ assert(vim.wait(2000, function()
   return at and lines()[at]:find('● child_command', 1, true)
 end), 'the step being read is marked as such')
 
+-- In the diff, N and n move through the Story's steps in run order, and x
+-- marks the step being read.
+vim.api.nvim_set_current_win(diff_win)
+local function in_diff(name)
+  return vim.wait(5000, function()
+    local buf = vim.api.nvim_win_get_buf(diff_win)
+    return vim.api.nvim_buf_get_name(buf):find(name, 1, true) and require('scm.diff').is_diff(buf)
+  end)
+end
+press('N')
+assert(in_diff('lib.rs'), 'N goes back to the step before, in its own file')
+assert(vim.wait(2000, function() return lines()[shows('test_event_program')]:find('● test_event_program', 1, true)
+  and lines()[shows('child_command')]:find('○ child_command', 1, true) end), 'and it is the one being read')
+press('n')
+assert(in_diff('geometry.rs'), 'n goes on to the next step')
+press('n')
+assert(in_diff('geometry.rs'), 'past the last step, n stays')
+-- Moving past the last step marks nothing; x marks it read by hand.
+press('x')
+press('N')
+assert(in_diff('lib.rs'))
+assert(vim.wait(2000, function() return lines()[shows('child_command')]:find('● child_command', 1, true) end),
+  'a step marked read stays filled: ' .. lines()[shows('child_command')])
+
 -- `f` lists the full stack: unchanged calls come back.
 vim.api.nvim_set_current_win(win)
 press('f')

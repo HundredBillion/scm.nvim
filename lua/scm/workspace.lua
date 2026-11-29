@@ -334,6 +334,38 @@ local function read_step(state, row)
   require('scm.diff').open({repo=entry.path, path=step.path, file=entry.path .. '/' .. step.path, group='committed',
     base=entry.comparison_base}, function() require('scm.diff').show_line(win, step.line) end)
 end
+-- From a diff opened from a Story: move to the next (1) or previous (-1)
+-- Step in run order, marking the one left behind read when moving on; or
+-- (0) mark the Step being read read, or unread again. False when no Story
+-- is being read, so the key does its usual work.
+local function navigate(state, direction)
+  if not state then return false end
+  for _, entry in ipairs(state.entries) do
+    local story, reading = state.ui.stories[entry.path], state.ui.reading[entry.path]
+    if story and reading and reading.current then
+      local Story = require('scm.story')
+      reading.read = reading.read or {}
+      local current = reading.current
+      if direction == 0 then
+        reading.read[current] = not reading.read[current] or nil
+        render(state, true)
+        return true
+      end
+      local steps, at = Story.path(story), nil
+      for i, s in ipairs(steps) do if s.id == current then at = i end end
+      local target = steps[(at or 0) + direction]
+      if not target then
+        vim.notify(direction > 0 and 'SCM: this is the last step of the Story' or 'SCM: this is the first step of the Story',
+          vim.log.levels.INFO)
+        return true
+      end
+      if direction > 0 then reading.read[current] = true end
+      read_step(state, {entry=entry, step=target})
+      return true
+    end
+  end
+  return false
+end
 -- Actions that belong to typing in the commit box. Anything else ends it.
 local EDITING = {edit=true, edit_end=true, edit_next=true, commit=true}
 -- `index` is the row the action is for; nil keeps the current selection, and
@@ -509,6 +541,7 @@ function M.setup(opts)
   end
   highlights()
   require('scm.diff').setup(options)
+  require('scm.lens').navigate = function(direction) return navigate(active, direction) end
   local group = vim.api.nvim_create_augroup('ScmWorkspace', {clear=true})
   vim.api.nvim_create_autocmd('ColorScheme', {group=group, callback=highlights})
   vim.api.nvim_create_autocmd({'BufWritePost','FocusGained'}, {group=group, callback=function(ev)

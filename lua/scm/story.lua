@@ -146,22 +146,35 @@ local function guides(shown, current)
   return shown
 end
 
-local function mark(s, current)
+local function mark(s, current, read)
   if s.id == current then return 'now' end
   if s.kind ~= 'changed' then return s.kind end
-  return s.read and 'read' or 'unread'
+  return (s.read or read[s.id]) and 'read' or 'unread'
+end
+
+-- The Steps a reader moves through with next and previous, in the order
+-- they run: the changed ones that have a line to show.
+function M.path(story)
+  local steps = {}
+  for _, chapter in ipairs(story.chapters) do
+    for _, s in ipairs(chapter.steps) do
+      if s.kind == 'changed' and s.path then steps[#steps + 1] = s end
+    end
+  end
+  return steps
 end
 
 -- The Rows of a Story, under a Committed group at `at.depth` (its Steps one
 -- level deeper, under their Chapter) in the
 -- repository at `at.path`. `ui.current` is the Step being read, `ui.full`
--- lists the full stack, and `ui.chapters` holds, by row id, whether the reader
+-- lists the full stack, `ui.read` holds the ids of Steps the reader marked
+-- read, and `ui.chapters` holds, by row id, whether the reader
 -- opened (true) or closed (false) a Chapter. Otherwise only the Chapter being
 -- read is open, or the first one before any Step is read.
 function M.rows(story, ui, at)
   ui, at = ui or {}, at or {}
   local base, repo = at.depth or 0, at.path or ''
-  local chosen = ui.chapters or {}
+  local chosen, read = ui.chapters or {}, ui.read or {}
   local started = ui.current and M.find(story, ui.current) ~= nil
   local rows = {}
   if story.gist then
@@ -171,7 +184,7 @@ function M.rows(story, ui, at)
     local reading, done, untested = not started and index == 1, true, 0
     for _, s in ipairs(chapter.steps) do
       if s.id == ui.current then reading = true end
-      if s.kind == 'changed' and not s.read then done = false end
+      if s.kind == 'changed' and not (s.read or read[s.id]) then done = false end
       untested = untested + (s.untested or 0)
     end
     local id = 'chapter:' .. repo .. ':' .. chapter.id
@@ -188,7 +201,7 @@ function M.rows(story, ui, at)
         rows[#rows + 1] = {
           id = 'step:' .. repo .. ':' .. chapter.id .. ':' .. s.id, kind = 'step',
           depth = base + 1 + item.depth, guides = item.guides, step = s, chapter = chapter.id,
-          label = s.name, mark = mark(s, ui.current),
+          label = s.name, mark = mark(s, ui.current, read),
           description = s.path and vim.fs.basename(s.path) or nil,
           loop = s.runs and s.runs > 1 and s.runs or nil, untested = s.untested,
         }

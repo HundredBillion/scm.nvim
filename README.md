@@ -110,6 +110,51 @@ require("scm").setup({
 })
 ```
 
+## What the tests saw
+
+In a diff of committed changes, SCM shows what the tests saw, and stays
+quiet until asked:
+
+- The gutter marks only two kinds of line: `◆` behaves differently than
+  before the change, `⚠` is changed and no test runs it. `]d` / `[d` and
+  `]u` / `[u` go to the next or previous of each.
+- The cursor's line shows one faint value at its end: the value it wrote
+  the first time it ran.
+- `Space` peeks under the line: the value before the change and after it.
+  `Space` again opens the Rollout: every run (test, iteration, values), what
+  the line printed, and why it was written. `Esc` folds it.
+- The Ribbon, one row at the bottom of the diff, shows the last output at or
+  above the cursor and the line that printed it.
+- In a diff opened from the Story, `n` / `N` go to the next or previous
+  Step in the order the code runs (marking the one left behind read), and `x`
+  marks the Step read, or unread again.
+
+A value an Explainer guessed, not seen in a run, always says `predicted`.
+
+### Writing DCP data
+
+`bin/dcp` stores DCP data for the branch you are on (run it with `nvim -l`,
+or directly where `env -S` works):
+
+```sh
+bin/dcp story story.json       # store the Story its author tells
+bin/dcp trace                  # run tests/*_test.lua on both sides
+bin/dcp trace tests/x_test.lua # or only some tests
+```
+
+`story` takes a short form a person or a coding agent can write: a `gist`,
+`chapters` (each a `title` and `calls`, a call tree of `{name, path, line,
+last, context, process, children}`), and `lines` (`{path, line, gist,
+before, detail, predicted}`: why a line was written). `trace` is a tracer for
+Lua tested with `nvim -l`: it checks out the head and the base, runs each
+test with a line hook on the changed lines, and records the values each line
+mentions, what the test printed, how often each line ran, and where each test
+first behaves differently than before.
+
+Values and output go in `refs/dcp-trace/*`, apart from `refs/dcp/*`, because
+they may hold what a program printed: push `refs/dcp/*` to share the Story and
+run counts, and `refs/dcp-trace/*` only when that output is safe to share.
+
 ## Keys and mouse
 
 | Key | Action |
@@ -293,6 +338,7 @@ than your colour scheme's own.
 | `native.icon_theme` | found automatically | A directory holding an unpacked VS Code file-icon theme, or `false` for plain icons. |
 | `review` | on | How a diff explains itself; see above. `false` turns it off. |
 | `story` | DCP data | Where a branch's Story comes from: `function(entry, done)` calling `done(story)` or `done(nil)`; `false` turns the Story off. |
+| `facts` | DCP data | Where a diff's Facts (what the tests saw at each line) come from: `function(entry, done)` calling `done({head = {[path] = {[line] = fact}}, base = ...})` or `done(nil)`; see `lua/scm/facts.lua`. `false` turns them off. |
 | `confirm` | Neovim's prompt | `function(message, choices)` returning true to proceed; replaces the discard and stage-all prompts. |
 
 File icons come from a VS Code file-icon theme. With none named, SCM uses the

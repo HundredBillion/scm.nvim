@@ -182,6 +182,33 @@ calls (listed only in the full stack), another program it starts, or what the
 program printed there. The Step being read is the one the reader last opened.
 _Avoid_: node, frame, hop
 
+**Facts**:
+What a changed line did when the tests ran: how often it ran, the values it
+held each time, what it printed, whether it behaves differently than before,
+and why it was written. Observed by a tracer, or predicted by an Explainer
+and always labelled so.
+_Avoid_: trace (the stored record), annotations, hints
+
+**Signal**:
+The one mark the diff's gutter gives a line that needs a look: ◆ it behaves
+differently than before, ⚠ it is changed and no test runs it. Other lines
+have none.
+_Avoid_: sign, badge, diagnostic
+
+**Whisper**:
+The one faint value at the end of the cursor's line in a diff.
+_Avoid_: inlay hint, virtual text, inline value
+
+**Rollout**:
+The drawer that opens under the cursor's line: first a peek at the value
+before and after the change, then every run, the output and why.
+_Avoid_: popup, hover, Pane (the Review's side window)
+
+**Ribbon**:
+The one row at the bottom of a diff: the last output at or above the cursor,
+and the line that printed it.
+_Avoid_: console, output panel, Strip (the Flow Map's)
+
 **Refresh**:
 Recalculation of Repo Entries after relevant user activity. A Refresh targets
 the containing repository after a save, or all discovered repositories when the
