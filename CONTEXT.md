@@ -186,8 +186,15 @@ _Avoid_: node, frame, hop
 What a changed line did when the tests ran: how often it ran, the values it
 held each time, what it printed, whether it behaves differently than before,
 and why it was written. Observed by a tracer, or predicted by an Explainer
-and always labelled so.
+and always labelled so. They belong to the file's content: a file edited
+since it was traced has none until it is traced again.
 _Avoid_: trace (the stored record), annotations, hints
+
+**DCP store**:
+Where a repository's DCP data is kept: `.git/dcp`, a git repository of its
+own, so DCP data never shows among the repository's refs or in its history
+views. Shared only by `dcp push`.
+_Avoid_: DCP refs (they live in the store), cache
 
 **Signal**:
 The one mark the diff's gutter gives a line that needs a look: ◆ it behaves

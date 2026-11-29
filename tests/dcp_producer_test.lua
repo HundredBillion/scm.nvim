@@ -1,6 +1,8 @@
 -- The first DCP producers: `dcp trace` runs a branch's Lua tests on both
 -- sides of its change and stores what the changed lines did; `dcp story`
--- stores the Story its author tells. scm.dcp reads both back.
+-- stores the Story its author tells. scm.dcp reads both back. The data is
+-- kept in the DCP store, a git repository of its own, so the repository's
+-- refs and history views are left as they were.
 vim.env.XDG_CACHE_HOME, vim.env.XDG_DATA_HOME = vim.fn.tempname(), vim.fn.tempname()
 vim.opt.runtimepath:prepend(vim.uv.cwd())
 local Store = require('dcp.store')
@@ -62,8 +64,14 @@ assert(Store.canonical({b = 1, a = {true, 'x'}, c = Store.list()}) == '{"a":[tru
 local ref, trace_ref = require('dcp.lua_tracer').trace(root, {base = base})
 assert(ref == ('refs/dcp/%s/%s'):format(head, base) and trace_ref == ('refs/dcp-trace/%s/%s'):format(head, base),
   'the data is stored for this change')
-assert(git('log', '-1', '--format=%an <%ae>', ref) == 'DCP <dcp@invalid>', 'DCP commits carry no one\'s name')
-assert(git('rev-list', '--count', 'feature') == '2', 'the branch\'s history has no DCP commits in it')
+local function stored(...)
+  local result = vim.system(vim.list_extend({'git', '--git-dir', root .. '/.git/dcp'}, {...}), {text = true}):wait()
+  assert(result.code == 0, result.stderr)
+  return vim.trim(result.stdout)
+end
+assert(stored('log', '-1', '--format=%an <%ae>', ref) == 'DCP <dcp@invalid>', 'DCP commits carry no one\'s name')
+assert(git('for-each-ref') == git('for-each-ref', 'refs/heads/'), 'the repository has no refs but its branches')
+assert(git('rev-list', '--all', '--count') == '2', 'history views of every ref show no DCP commits')
 
 -- And tell the Story.
 require('dcp.story').store(root, {
@@ -115,6 +123,50 @@ assert(unreached.untested and unreached.why.predicted.values[1].repr == '2', 'an
 
 -- Tracing again replaces this tracer's runs instead of piling them up.
 require('dcp.lua_tracer').trace(root, {base = base})
-local runs = git('ls-tree', '--name-only', ref .. ':runs')
+local runs = stored('ls-tree', '--name-only', ref .. ':runs')
 assert(#vim.split(runs, '\n') == 2, 'one run per side per test: ' .. runs)
+
+-- A change not committed yet is traced as it is on disk, under its tree.
+local lines = vim.fn.readfile(root .. '/lua/calc.lua')
+lines[5] = '  return math.max(0, subtotal - capped)'
+vim.fn.writefile(lines, root .. '/lua/calc.lua')
+local wip = require('dcp.lua_tracer').trace(root, {base = base, working = true})
+local tree = wip:match('^refs/dcp%-wip/(%x+)/' .. base .. '$')
+assert(tree, 'a working copy\'s data is named by its tree: ' .. wip)
+assert(git('rev-parse', 'HEAD') == head and git('status', '--porcelain') == 'M lua/calc.lua',
+  'tracing the working copy leaves HEAD and the index alone: ' .. git('status', '--porcelain'))
+local function changes() return wait(function(entry, done)
+  require('scm.dcp').facts(vim.tbl_extend('force', entry, {view = 'changes'}), done)
+end) end
+local seen = assert(changes(), 'the working copy\'s Facts read back')
+local line5 = assert(Facts.normalise(seen.head['lua/calc.lua'][5]), 'the line changed on disk has facts')
+assert(line5.runs == 3 and not seen.stale['lua/calc.lua'], 'it ran three times, and the file is as traced')
+-- Before the change on disk is HEAD: its Facts come from HEAD's data.
+local before = assert(Facts.normalise(seen.base['lua/calc.lua'][3]), 'the committed line has facts')
+assert(Facts.primary(before.executions[3]).repr == '20', 'they are HEAD\'s: ' .. vim.inspect(before.executions[3]))
+
+-- A file edited since has none, and says why.
+vim.fn.writefile(vim.list_extend(vim.deepcopy(lines), {'-- edited'}), root .. '/lua/calc.lua')
+seen = changes()
+assert(seen.stale['lua/calc.lua'] and not seen.head['lua/calc.lua'], 'an edited file is stale and shows nothing')
+vim.fn.writefile(lines, root .. '/lua/calc.lua')
+
+-- Committed as it was traced, the commit has the same tree, so its data is found.
+git('commit', '-q', '-am', 'never below zero')
+local committed = assert(wait(require('scm.dcp').facts), 'the commit reads the working copy\'s data')
+assert(Facts.normalise(committed.head['lua/calc.lua'][5]).runs == 3, 'with its facts')
+local new_head = git('rev-parse', 'HEAD')
+local written = Store.promote(root, base)
+assert(#written == 2 and written[1] == ('refs/dcp/%s/%s'):format(new_head, base), vim.inspect(written))
+assert(stored('for-each-ref', 'refs/dcp-wip/', 'refs/dcp-wip-trace/') == '', 'and the working copy\'s refs are gone')
+
+-- dcp push sends the Story and counts, and keeps values and output here.
+local remote = vim.fn.tempname()
+assert(vim.system({'git', 'init', '-q', '--bare', remote}):wait().code == 0)
+git('remote', 'add', 'origin', remote)
+local pushed = vim.system({vim.v.progpath, '-l', vim.uv.cwd() .. '/bin/dcp', 'push'}, {cwd = root, text = true}):wait()
+assert(pushed.code == 0, pushed.stderr)
+local there = vim.system({'git', '--git-dir', remote, 'for-each-ref', '--format=%(refname)'}, {text = true}):wait().stdout
+assert(there:find('refs/dcp/' .. new_head, 1, true) and not there:find('refs/dcp-trace/', 1, true),
+  'the remote has the Story and counts, not the values: ' .. there)
 print('dcp producer ok')

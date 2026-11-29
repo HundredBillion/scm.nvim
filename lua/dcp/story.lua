@@ -3,7 +3,8 @@
 -- (a person, or the coding agent that made it, which knows best). It takes a
 -- short, hand-writable form and stores it as the DCP storage spec asks:
 -- story/<claim-id>.json, explain/<path>.json and anchors.json under
--- refs/dcp/<head>/<base>.
+-- refs/dcp/<head>/<base> in the DCP store (refs/dcp-wip/<tree>/<base> for a
+-- working copy that is not committed yet).
 --
 -- The form, as JSON:
 --   gist      one line: what the change does
@@ -114,20 +115,22 @@ function M.build(form, at)
   return story, explained, anchors.spelled
 end
 
--- Store a Story told in the form above for the change base..head in `repo`.
+-- Store a Story told in the form above for the change base..head in `repo`
+-- (opts: base, head, working: true for the working copy as it is on disk).
 -- Returns the ref and the story's id.
 function M.store(repo, form, opts)
   opts = opts or {}
-  local head = Store.resolve(repo, opts.head or 'HEAD')
-  local base = opts.base and Store.resolve(repo, opts.base) or Store.default_base(repo)
-  local story, explained, spelled = M.build(form, {repo = repo, base = base, head = head,
-    changes = Store.changes(repo, base, head)})
-  local ref = Store.refs(head, base)
+  local at = Store.change(repo, opts)
+  local head, base = at.target, at.base
+  local changes = Store.changes(repo, base, head)
+  local story, explained, spelled = M.build(form, {repo = repo, base = base, head = head, changes = changes})
+  local ref = at.ref
   local stored = Store.read(repo, ref, function(path) return path == 'anchors.json' or path:match('^explain/') end)
   local files = {
     ['story/' .. story.id .. '.json'] = Store.encode(story),
     ['anchors.json'] = Store.merge_anchors(stored['anchors.json'], spelled),
-    ['manifest.json'] = Store.manifest(base, head, M.PRODUCER),
+    ['manifest.json'] = Store.manifest(vim.tbl_extend('force', at, {files = Store.files(repo, at, changes)}),
+      M.PRODUCER),
   }
   for path, claims in pairs(explained) do
     local name = 'explain/' .. path .. '.json'
@@ -146,7 +149,8 @@ function M.store(repo, form, opts)
     table.sort(ids)
     files[name] = Store.encode({path = path, claims = vim.tbl_map(function(id) return by_id[id] end, ids)})
   end
-  Store.write(repo, ref, files, base, head)
+  Store.write(repo, ref, files, at)
+  if at.tree then Store.prune(repo, base) end
   return ref, story.id
 end
 

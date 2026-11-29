@@ -2,13 +2,14 @@
 -- It runs each test on both sides of a change, the head and the base, each in
 -- a checkout of its own, watching the Lua lines the change touched (added
 -- lines on the head side, removed ones on the base side). What it observes is
--- stored as the DCP storage spec asks:
+-- stored in the DCP store (dcp.store) as the DCP storage spec asks:
 --   refs/dcp/<head>/<base>        runs/<run-id>.json (counts, no values),
 --                                 counts.json, anchors.json
 --   refs/dcp-trace/<head>/<base>  trace/<test>/<run-id>.jsonl (values),
 --                                 output/<test>/<run-id>.jsonl, divergence.json
 -- The second ref holds what the programs printed and the values they held,
--- so it is kept apart: push it only when that is safe to share.
+-- so it is kept apart: push it only when that is safe to share. A working
+-- copy's changes are traced as they are on disk, under refs/dcp-wip/<tree>/….
 local Store = require('dcp.store')
 local sha256 = require('dcp.sha256')
 local M = {}
@@ -152,14 +153,17 @@ local function tests_of(repo, head, named)
   return tests
 end
 
--- Trace the change base..head in `repo`. `opts`: base, head, tests (paths
--- of test files), log (function(text) for progress). Returns the two refs.
+-- Trace the change base..head in `repo`. `opts`: base, head, working (true
+-- to trace the working copy as it is on disk instead of a commit), tests
+-- (paths of test files), log (function(text) for progress). Returns the two
+-- refs.
 function M.trace(repo, opts)
   opts = opts or {}
   local log = opts.log or function() end
   math.randomseed(vim.uv.hrtime() % 2 ^ 31)
-  local head = Store.resolve(repo, opts.head or 'HEAD')
-  local base = opts.base and Store.resolve(repo, opts.base) or Store.default_base(repo)
+  local at = Store.change(repo, opts)
+  -- `head` is what is traced on the head side: a commit, or a working copy's tree.
+  local head, base = at.target, at.base
   local changes = Store.changes(repo, base, head)
   local anchors = Store.anchors()
   local tests = tests_of(repo, head, opts.tests)
@@ -167,7 +171,7 @@ function M.trace(repo, opts)
   for _, side in ipairs({'head', 'base'}) do
     local commit = side == 'head' and head or base
     local watch, count = watched(repo, commit, changes, side, anchors)
-    sides[side] = {commit = commit, watch = watch, count = count}
+    sides[side] = {commit = commit, checkout = side == 'head' and at.checkout or commit, watch = watch, count = count}
   end
   if sides.head.count == 0 then error('dcp: the change touches no Lua lines to watch', 0) end
   -- Each removed line paired with the added line in its place.
@@ -185,13 +189,13 @@ function M.trace(repo, opts)
     end
   end
   local tree = Store.git(repo, {'rev-parse', head .. '^{tree}'})
-  local ref, trace_ref = Store.refs(head, base)
+  local ref, trace_ref = at.ref, at.trace_ref
   local files, trace_files, runs, results = {}, {}, {}, {}
   for _, side in ipairs({'head', 'base'}) do
     local info = sides[side]
     if info.count > 0 then
       local dir = vim.fn.tempname()
-      assert(Store.git(repo, {'worktree', 'add', '--detach', '--quiet', dir, info.commit}))
+      assert(Store.git(repo, {'worktree', 'add', '--detach', '--quiet', dir, info.checkout}))
       local ok, err = pcall(function()
         for _, test in ipairs(tests) do
           if vim.fn.filereadable(dir .. '/' .. test) == 1 then
@@ -285,10 +289,12 @@ function M.trace(repo, opts)
   table.sort(divergence, function(a, b) return a.test < b.test end)
   trace_files['divergence.json'] = Store.encode(Store.list(divergence))
   files['anchors.json'] = Store.merge_anchors(stored['anchors.json'], anchors.spelled)
-  files['manifest.json'] = Store.manifest(base, head, M.PRODUCER)
-  trace_files['manifest.json'] = Store.manifest(base, head, M.PRODUCER)
-  Store.write(repo, ref, files, base, head)
-  Store.write(repo, trace_ref, trace_files, base, head)
+  at.files = Store.files(repo, at, changes)
+  files['manifest.json'] = Store.manifest(at, M.PRODUCER)
+  trace_files['manifest.json'] = Store.manifest(at, M.PRODUCER)
+  Store.write(repo, ref, files, at)
+  Store.write(repo, trace_ref, trace_files, at)
+  if at.tree then Store.prune(repo, base) end
   return ref, trace_ref
 end
 

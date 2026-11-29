@@ -1,27 +1,50 @@
 -- scm.dcp — reads a branch's Story and its lines' Facts from DCP (Diff
--- Context Protocol) data stored in the repository (see the DCP storage spec):
---   refs/dcp/<head>/<base>        story/<claim-id>.json, anchors.json,
---                                 counts.json, runs/<run-id>.json and
---                                 explain/<path>.json
---   refs/dcp-trace/<head>/<base>  trace/<test>/<run-id>.jsonl (values),
---                                 output/<test>/<run-id>.jsonl and
---                                 divergence.json
--- It reads with plain git and needs no DCP server.
+-- Context Protocol) data, kept in the repository's DCP store: a git
+-- repository of its own at <git-common-dir>/dcp (see the DCP storage spec).
+--   refs/dcp/<head>/<base>           story/<claim-id>.json, anchors.json,
+--                                    counts.json, runs/<run-id>.json and
+--                                    explain/<path>.json
+--   refs/dcp-trace/<head>/<base>     trace/<test>/<run-id>.jsonl (values),
+--                                    output/<test>/<run-id>.jsonl and
+--                                    divergence.json
+--   refs/dcp-wip/<tree>/<base>,      the same, for a working copy that was
+--   refs/dcp-wip-trace/<tree>/<base> not committed when it was stored
+-- It reads with plain git and needs no DCP server. An anchor names a blob,
+-- not a path, so what a line's Facts are found by is its file's content: a
+-- file edited since its data was stored has none, rather than wrong ones.
 --
 -- DCP calls a Story's parts groups and their call trees nodes; scm.story
 -- calls them Chapters and Steps. This module translates one to the other.
 local M = {}
 
-local function git(repo, args, stdin, cb)
-  local ok, err = pcall(vim.system, vim.list_extend({'git', '-C', repo}, args), {text=true, stdin=stdin},
+local function run(command, stdin, cb)
+  local ok, err = pcall(vim.system, command, {text=true, stdin=stdin},
     function(out) cb(out.code == 0 and out.stdout or nil) end)
   if not ok then cb(nil, err) end
 end
 
--- The objects `names` name, read with one `git cat-file --batch`: name ->
--- its text, missing names left out.
-local function objects(repo, names, cb)
-  git(repo, {'cat-file', '--batch'}, table.concat(names, '\n') .. '\n', function(out)
+local function git(repo, args, stdin, cb)
+  run(vim.list_extend({'git', '-C', repo}, args), stdin, cb)
+end
+
+local function store_git(store, args, stdin, cb)
+  run(vim.list_extend({'git', '--git-dir', store}, args), stdin, cb)
+end
+
+-- The DCP store of a repository, or nil while no producer has made one.
+local stores = {}
+local function store_of(repo, cb)
+  if stores[repo] then cb(stores[repo]); return end
+  git(repo, {'rev-parse', '--path-format=absolute', '--git-common-dir'}, nil, function(out)
+    local dir = out and vim.trim(out) .. '/dcp'
+    if dir and vim.uv.fs_stat(dir .. '/HEAD') then stores[repo] = dir; cb(dir) else cb(nil) end
+  end)
+end
+
+-- The objects `names` name in the store, read with one `git cat-file
+-- --batch`: name -> its text, missing names left out.
+local function objects(store, names, cb)
+  store_git(store, {'cat-file', '--batch'}, table.concat(names, '\n') .. '\n', function(out)
     local found, at = {}, 1
     for _, name in ipairs(names) do
       if not out then break end
@@ -100,61 +123,120 @@ local function tell(stored, place, untested, ran)
   return {gist = stored.gist, chapters = chapters}
 end
 
--- Read the Story of a Repo Entry's branch, and give it to `done`, or nil
--- when there is no DCP data for its HEAD and Comparison Base.
-function M.story(entry, done)
-  local finish = vim.schedule_wrap(done)
-  local repo, base = entry.path, entry.comparison_base
-  if not repo or not base then finish(nil); return end
-  git(repo, {'rev-parse', 'HEAD'}, nil, function(out)
-    local head = out and vim.trim(out)
-    if not head or head == '' then finish(nil); return end
-    local ref = ('refs/dcp/%s/%s'):format(head, base)
-    git(repo, {'ls-tree', '--name-only', ref .. ':story'}, nil, function(listing)
-      if not listing then finish(nil); return end
-      local names = {ref .. ':anchors.json', ref .. ':counts.json'}
-      for name in listing:gmatch('[^\n]+') do names[#names + 1] = ref .. ':story/' .. name end
-      objects(repo, names, function(found)
-        local stories = {}
-        for i = 3, #names do stories[#stories + 1] = decode(found[names[i]]) end
-        local stored = pick(stories)
-        if not stored then finish(nil); return end
-        local anchors = decode(found[names[1]]) or {}
-        local counts = decode(found[names[2]]) or {}
-        local untested, ran = {}, {}
-        for _, anchor in ipairs(type(counts.untested) == 'table' and counts.untested or {}) do untested[anchor] = true end
-        for anchor, total in pairs(type(counts.lines) == 'table' and counts.lines or {}) do
-          ran[anchor] = tonumber(type(total) == 'table' and total.total or total)
-        end
-        -- An anchor names a blob, not a path: HEAD's tree says where each blob is.
-        git(repo, {'ls-tree', '-r', '-z', 'HEAD'}, nil, function(tree)
-          local paths = {}
-          for item in (tree or ''):gmatch('[^%z]+') do
-            local sha, path = item:match('^%d+ blob (%x+)\t(.+)$')
-            if sha and not paths[sha] then paths[sha] = path end
-          end
-          local function place(id)
-            local anchor = anchors[id or '']
-            if type(anchor) ~= 'table' then return nil end
-            local range = type(anchor.range) == 'table' and anchor.range or {}
-            return paths[anchor.blob or ''], tonumber(range[1]) and range[1] + 1 or nil
-          end
-          finish(tell(stored, place, untested, ran))
-        end)
+
+-- The files of a tree, by path: path -> blob.
+local function tree_files(repo, rev, cb)
+  git(repo, {'ls-tree', '-r', '-z', rev}, nil, function(listing)
+    local files = {}
+    for item in (listing or ''):gmatch('[^%z]+') do
+      local sha, path = item:match('^%d+ blob (%x+)\t(.+)$')
+      if sha then files[path] = sha end
+    end
+    cb(files)
+  end)
+end
+
+-- The staged files: path -> blob.
+local function index_files(repo, cb)
+  git(repo, {'ls-files', '-s', '-z'}, nil, function(listing)
+    local files = {}
+    for item in (listing or ''):gmatch('[^%z]+') do
+      local sha, stage, path = item:match('^%d+ (%x+) (%d)\t(.+)$')
+      if sha and stage == '0' then files[path] = sha end
+    end
+    cb(files)
+  end)
+end
+
+-- The files as they are on disk: HEAD's `files`, with the blob of what is on
+-- disk where that differs. Hashing writes nothing.
+local function working_files(repo, files, cb)
+  files = vim.deepcopy(files)
+  git(repo, {'diff', '--name-status', '--no-renames', '-z', 'HEAD'}, nil, function(changed)
+    git(repo, {'ls-files', '--others', '--exclude-standard', '-z'}, nil, function(untracked)
+      local paths, fields = {}, vim.split(changed or '', '\0', {plain = true})
+      for i = 1, #fields - 1, 2 do
+        if fields[i] == 'D' then files[fields[i + 1]] = nil
+        elseif fields[i] ~= '' then paths[#paths + 1] = fields[i + 1] end
+      end
+      for path in (untracked or ''):gmatch('[^%z]+') do paths[#paths + 1] = path end
+      if #paths == 0 then cb(files); return end
+      git(repo, {'hash-object', '--stdin-paths'}, table.concat(paths, '\n') .. '\n', function(out)
+        local i = 0
+        for sha in (out or ''):gmatch('%x+') do i = i + 1; files[paths[i]] = sha end
+        cb(files)
       end)
     end)
   end)
 end
 
--- Where each blob of a tree is: blob -> path.
-local function blobs(repo, tree, cb)
-  git(repo, {'ls-tree', '-r', '-z', tree}, nil, function(listing)
-    local paths = {}
-    for item in (listing or ''):gmatch('[^%z]+') do
-      local sha, path = item:match('^%d+ blob (%x+)\t(.+)$')
-      if sha and not paths[sha] then paths[sha] = path end
+-- The files on the two sides of a view of a branch: `right` after the
+-- change and `left` before it, as path -> blob. `at.view` is the Change
+-- Group shown: "committed" (base..HEAD), "staged" (HEAD..index) or
+-- "changes" (index..what is on disk).
+local function sides(repo, at, cb)
+  tree_files(repo, 'HEAD', function(head)
+    if at.view == 'staged' then
+      index_files(repo, function(index) cb(index, head) end)
+    elseif at.view == 'changes' then
+      working_files(repo, head, function(disk)
+        index_files(repo, function(index) cb(disk, index) end)
+      end)
+    else
+      tree_files(repo, at.base, function(base) cb(head, base) end)
     end
-    cb(paths)
+  end)
+end
+
+-- What the repository is at now: {head, tree (HEAD's), base, view}.
+local function locate(repo, base, view, cb)
+  store_of(repo, function(store)
+    if not store then cb(nil); return end
+    git(repo, {'rev-parse', 'HEAD', 'HEAD^{tree}'}, nil, function(out)
+      local head, tree = (out or ''):match('^(%x+)\n(%x+)')
+      if not head then cb(nil); return end
+      cb(store, {head = head, tree = tree, base = base, view = view})
+    end)
+  end)
+end
+
+-- Which data to read, best first: {{data = commit, trace = commit,
+-- working = true for a working copy's}...}. A view of commits reads HEAD's
+-- data, or else that of the working copy HEAD was committed from (the same
+-- tree), or else the newest working copy's stored over HEAD. A view of the
+-- working copy reads the newest working copy's, then HEAD's for what that
+-- leaves out (a staged or committed side the working copy's data does not
+-- cover).
+local FORMAT = '%(refname) %(objectname) %(trailers:key=Dcp-Head,valueonly,separator=)'
+local function choose(store, at, cb)
+  local exact = {('refs/dcp/%s/%s'):format(at.head, at.base), ('refs/dcp-trace/%s/%s'):format(at.head, at.base)}
+  store_git(store, {'for-each-ref', '--sort=-committerdate', '--format=' .. FORMAT, exact[1], exact[2], 'refs/dcp-wip/',
+    'refs/dcp-wip-trace/'}, nil, function(listing)
+    local committed, by_tree, newest = {}, {}, nil
+    for line in (listing or ''):gmatch('[^\n]+') do
+      local ref, sha, head = line:match('^(%S+) (%x+) ?(%x*)')
+      if ref == exact[1] then committed.data = sha
+      elseif ref == exact[2] then committed.trace = sha
+      elseif ref then
+        local trace, tree, base = ref:match('^refs/dcp%-wip(%-?%a*)/(%x+)/(%x+)$')
+        if tree and base == at.base then
+          local item = by_tree[tree] or {working = true, tree = tree}
+          by_tree[tree] = item
+          if trace == '' then item.data = sha else item.trace = sha end
+          -- Newest first.
+          if head == at.head and not newest then newest = item end
+        end
+      end
+    end
+    local function some(item) return item and (item.data or item.trace) and item or nil end
+    local found = {}
+    if at.view == 'committed' then
+      found[1] = some(committed) or some(by_tree[at.tree]) or some(newest)
+    else
+      found[1] = some(newest)
+      found[#found + 1] = some(committed)
+    end
+    cb(found)
   end)
 end
 
@@ -164,15 +246,22 @@ local function jsonl(text)
   return records
 end
 
--- The Facts of every line, from the files of the two refs.
-local function gather(files, place)
-  local facts = {head = {}, base = {}}
-  local function fact(anchor, side)
-    local path, line = place(anchor, side)
-    if not path or not line then return nil end
-    local file = facts[side][path] or {}
-    facts[side][path] = file
-    file[line] = file[line] or {anchor = anchor, executions = {}, output = {}}
+-- The Facts of every line the files of a ref and its trace ref speak of, by
+-- the blob the line is in: {[blob] = {[line] = fact}}. Which side of the
+-- change a blob is on is for the view to say.
+local function gather(files)
+  local facts = {}
+  local anchors = decode(files['anchors.json']) or {}
+  local function fact(id)
+    local anchor = anchors[id or '']
+    if type(anchor) ~= 'table' or type(anchor.blob) ~= 'string' or type(anchor.range) ~= 'table'
+      or not tonumber(anchor.range[1]) then
+      return nil
+    end
+    local file = facts[anchor.blob] or {}
+    facts[anchor.blob] = file
+    local line = anchor.range[1] + 1
+    file[line] = file[line] or {anchor = id, executions = {}, output = {}}
     return file[line]
   end
   local runs = {}
@@ -184,11 +273,11 @@ local function gather(files, place)
   local counts = decode(files['counts.json']) or {}
   for anchor, total in pairs(type(counts.lines) == 'table' and counts.lines or {}) do
     local runs_here = type(total) == 'table' and total.total or total
-    local item = fact(anchor, 'head')
+    local item = fact(anchor)
     if item and type(runs_here) == 'number' then item.runs = runs_here end
   end
   for _, anchor in ipairs(type(counts.untested) == 'table' and counts.untested or {}) do
-    local item = fact(anchor, 'head')
+    local item = fact(anchor)
     if item then item.untested = true end
   end
   -- The values each line held, run by run, and what it printed.
@@ -198,13 +287,12 @@ local function gather(files, place)
       local records = jsonl(text)
       local header = records[1] or {}
       local run = runs[header.run or ''] or {}
-      local side = (run.side or header.side) == 'base' and 'base' or 'head'
       local test = run.test or header.test
       local attempt = run.attempt or header.attempt
       for i = 2, #records do
         local record = records[i]
         if kind == 'trace' and record and record.t == 'x' then
-          local item = fact(record.a, side)
+          local item = fact(record.a)
           if item then
             local values = {}
             for _, v in ipairs(type(record.v) == 'table' and record.v or {}) do
@@ -214,7 +302,7 @@ local function gather(files, place)
               values = values, seq = record.s}
           end
         elseif kind == 'output' and record and record.t == 'o' and type(record.by) == 'table' then
-          local item = fact(record.by[1], side)
+          local item = fact(record.by[1])
           if item then
             item.output[#item.output + 1] = {text = record.x, stream = record.st, test = test, exact = record.at ~= 'n',
               seq = record.s}
@@ -224,28 +312,26 @@ local function gather(files, place)
     end
   end
   -- Executions in the order the tests ran them.
-  for _, side in pairs(facts) do
-    for _, file in pairs(side) do
-      for _, item in pairs(file) do
-        table.sort(item.executions, function(a, b)
-          if a.test ~= b.test then return tostring(a.test) < tostring(b.test) end
-          return (tonumber(a.seq) or 0) < (tonumber(b.seq) or 0)
-        end)
-        table.sort(item.output, function(a, b) return (tonumber(a.seq) or 0) < (tonumber(b.seq) or 0) end)
-      end
+  for _, file in pairs(facts) do
+    for _, item in pairs(file) do
+      table.sort(item.executions, function(a, b)
+        if a.test ~= b.test then return tostring(a.test) < tostring(b.test) end
+        return (tonumber(a.seq) or 0) < (tonumber(b.seq) or 0)
+      end)
+      table.sort(item.output, function(a, b) return (tonumber(a.seq) or 0) < (tonumber(b.seq) or 0) end)
     end
   end
   -- Which lines behave differently than before, and how they first did.
   for _, divergence in ipairs(decode(files['divergence.json']) or {}) do
     if type(divergence) == 'table' then
       for _, anchor in ipairs(type(divergence.differs) == 'table' and divergence.differs or {}) do
-        local item = fact(anchor, 'head')
+        local item = fact(anchor)
         if item then item.differs = true end
       end
       local first = type(divergence.first) == 'table' and divergence.first or {}
       local head = type(first.head) == 'table' and first.head or {}
       local anchor = head.anchor or (type(head.location) == 'table' and head.location.anchor)
-      local item = anchor and fact(anchor, 'head')
+      local item = anchor and fact(anchor)
       if item and type(first.summary) == 'string' then item.divergence = first.summary end
     end
   end
@@ -254,7 +340,7 @@ local function gather(files, place)
     if name:match('^explain/.+%.json$') then
       for _, claim in ipairs((decode(text) or {}).claims or {}) do
         if type(claim) == 'table' and claim.target == 'line' then
-          local item = fact(claim.anchor, claim.side == 'base' and 'base' or 'head')
+          local item = fact(claim.anchor)
           if item and not item.why then
             local predicted
             if type(claim.predicted) == 'table' then
@@ -273,65 +359,132 @@ local function gather(files, place)
   return facts
 end
 
--- The Facts already read, by the commits of the two refs.
-local read_facts = {}
+-- The files of one choice of data that a reader wants, and what they say,
+-- kept by the commits they were read from: {facts = gather(files), files}.
+local read = {}
+local WANTED = {['anchors.json'] = true, ['counts.json'] = true, ['divergence.json'] = true, ['manifest.json'] = true}
+local function read_source(store, source, cb)
+  local key = store .. ' ' .. (source.data or '') .. ' ' .. (source.trace or '')
+  if read[key] then cb(read[key]); return end
+  local names, waiting = {}, 0
+  local function listed()
+    waiting = waiting - 1
+    if waiting > 0 then return end
+    objects(store, vim.tbl_keys(names), function(found)
+      local files = {}
+      for object, file in pairs(names) do files[file] = found[object] end
+      read[key] = {facts = gather(files), files = files}
+      cb(read[key])
+    end)
+  end
+  local commits = {}
+  if source.data then commits[#commits + 1] = source.data end
+  if source.trace then commits[#commits + 1] = source.trace end
+  for _, commit in ipairs(commits) do
+    waiting = waiting + 1
+    store_git(store, {'ls-tree', '-r', '--name-only', commit}, nil, function(tree)
+      for file in (tree or ''):gmatch('[^\n]+') do
+        if WANTED[file] or file:match('^runs/') or file:match('^explain/') or file:match('^trace/')
+          or file:match('^output/') or file:match('^story/') then
+          -- The data ref's manifest, not the trace ref's.
+          if not (file == 'manifest.json' and commit ~= (source.data or source.trace)) then
+            names[commit .. ':' .. file] = file
+          end
+        end
+      end
+      listed()
+    end)
+  end
+end
+
+-- Read the Story of a Repo Entry's branch, and give it to `done`, or nil
+-- when there is no DCP data for its HEAD and Comparison Base.
+function M.story(entry, done)
+  local finish = vim.schedule_wrap(done)
+  local repo, base = entry.path, entry.comparison_base
+  if not repo or not base then finish(nil); return end
+  locate(repo, base, 'committed', function(store, at)
+    if not store then finish(nil); return end
+    choose(store, at, function(found)
+      local source = found[1]
+      if not source or not source.data then finish(nil); return end
+      read_source(store, source, function(data)
+        local stories = {}
+        for file, text in pairs(data.files) do
+          if file:match('^story/') then stories[#stories + 1] = decode(text) end
+        end
+        local stored = pick(stories)
+        if not stored then finish(nil); return end
+        local anchors = decode(data.files['anchors.json']) or {}
+        local counts = decode(data.files['counts.json']) or {}
+        local untested, ran = {}, {}
+        for _, anchor in ipairs(type(counts.untested) == 'table' and counts.untested or {}) do untested[anchor] = true end
+        for anchor, total in pairs(type(counts.lines) == 'table' and counts.lines or {}) do
+          ran[anchor] = tonumber(type(total) == 'table' and total.total or total)
+        end
+        -- An anchor names a blob, not a path: HEAD's tree, and the files on
+        -- disk, say where each blob is.
+        tree_files(repo, 'HEAD', function(head)
+          working_files(repo, head, function(disk)
+            local paths = {}
+            for _, files in ipairs({disk, head}) do
+              for path, sha in pairs(files) do paths[sha] = paths[sha] or path end
+            end
+            local function place(id)
+              local anchor = anchors[id or '']
+              if type(anchor) ~= 'table' then return nil end
+              local range = type(anchor.range) == 'table' and anchor.range or {}
+              return paths[anchor.blob or ''], tonumber(range[1]) and range[1] + 1 or nil
+            end
+            finish(tell(stored, place, untested, ran))
+          end)
+        end)
+      end)
+    end)
+  end)
+end
 
 -- Read the Facts of every line of a Repo Entry's branch and give them to
--- `done`, as {head = {[path] = {[line] = fact}}, base = {...}} (see
--- scm.facts), or nil when there is no DCP data for its HEAD and Comparison
--- Base. Values and output are read only from refs/dcp-trace, which is kept
--- apart because it may hold what a program printed.
+-- `done`, as {head = {[path] = {[line] = fact}}, base = {...}, stale =
+-- {[path] = true}} (see scm.facts), or nil when there is no DCP data for its
+-- HEAD and Comparison Base. `entry.view` is the Change Group the Facts are
+-- shown in ("committed" when not given; see sides): `head` holds the lines
+-- after its change, `base` those before it. `stale` names the files edited
+-- since a working copy's data was stored. Values and output are read only
+-- from the trace refs, which are kept apart because they may hold what a
+-- program printed.
 function M.facts(entry, done)
   local finish = vim.schedule_wrap(done)
   local repo, base = entry.path, entry.comparison_base
   if not repo or not base then finish(nil); return end
-  git(repo, {'rev-parse', 'HEAD'}, nil, function(out)
-    local head = out and vim.trim(out)
-    if not head or head == '' then finish(nil); return end
-    local refs = {('refs/dcp/%s/%s'):format(head, base), ('refs/dcp-trace/%s/%s'):format(head, base)}
-    git(repo, {'for-each-ref', '--format=%(refname) %(objectname)', refs[1], refs[2]}, nil, function(listing)
-      local commits = {}
-      for ref, sha in (listing or ''):gmatch('(%S+) (%x+)') do commits[ref] = sha end
-      if not commits[refs[1]] and not commits[refs[2]] then finish(nil); return end
-      local key = table.concat({repo, head, base, commits[refs[1]] or '', commits[refs[2]] or ''}, ' ')
-      if read_facts[key] then finish(read_facts[key]); return end
-      local names, waiting = {}, 0
-      local function listed()
-        waiting = waiting - 1
-        if waiting > 0 then return end
-        objects(repo, vim.tbl_keys(names), function(found)
-          local files = {}
-          for object, file in pairs(names) do files[file] = found[object] end
-          blobs(repo, head, function(head_paths)
-            blobs(repo, base, function(base_paths)
-              local anchors = decode(files['anchors.json']) or {}
-              local function place(id, side)
-                local anchor = anchors[id or '']
-                if type(anchor) ~= 'table' or type(anchor.range) ~= 'table' or not tonumber(anchor.range[1]) then
-                  return nil
-                end
-                local paths = side == 'base' and base_paths or head_paths
-                return paths[anchor.blob or ''], anchor.range[1] + 1
+  locate(repo, base, entry.view or 'committed', function(store, at)
+    if not store then finish(nil); return end
+    choose(store, at, function(found)
+      if #found == 0 then finish(nil); return end
+      local data, waiting = {}, #found
+      for i, source in ipairs(found) do
+        read_source(store, source, function(result)
+          data[i] = result
+          waiting = waiting - 1
+          if waiting > 0 then return end
+          sides(repo, at, function(right, left)
+            -- A line's Facts are those of the first data that has its blob.
+            local function lines(blob)
+              for _, item in ipairs(data) do
+                if item.facts[blob] then return item.facts[blob] end
               end
-              local facts = gather(files, place)
-              read_facts[key] = facts
-              finish(facts)
-            end)
+            end
+            local facts = {head = {}, base = {}, stale = {}}
+            for path, blob in pairs(right) do facts.head[path] = lines(blob) end
+            for path, blob in pairs(left) do facts.base[path] = lines(blob) end
+            local manifest = found[1].working and decode(data[1].files['manifest.json']) or {}
+            local copy = type(manifest.workingCopy) == 'table' and manifest.workingCopy or {}
+            for path, blob in pairs(type(copy.files) == 'table' and copy.files or {}) do
+              if right[path] ~= blob then facts.stale[path] = true end
+            end
+            finish(facts)
           end)
         end)
-      end
-      for _, ref in ipairs(refs) do
-        if commits[ref] then
-          waiting = waiting + 1
-          git(repo, {'ls-tree', '-r', '--name-only', commits[ref]}, nil, function(tree)
-            for file in (tree or ''):gmatch('[^\n]+') do
-              local wanted = file == 'anchors.json' or file == 'counts.json' or file == 'divergence.json'
-                or file:match('^runs/') or file:match('^explain/') or file:match('^trace/') or file:match('^output/')
-              if wanted then names[commits[ref] .. ':' .. file] = file end
-            end
-            listed()
-          end)
-        end
       end
     end)
   end)

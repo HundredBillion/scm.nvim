@@ -63,9 +63,10 @@ the lines leading to it lit. Enter on a call opens its diff at its line. `f`
 lists the full stack, with the unchanged calls in between. `×3` says a call
 ran three times and `⚠` that no test reaches it.
 
-A Story is read from the branch's DCP (Diff Context Protocol) data: a commit
-at `refs/dcp/<head>/<base>` in the repository, written by a DCP producer. A
-branch without one lists its files as usual.
+A Story is read from the branch's DCP (Diff Context Protocol) data, written by
+a DCP producer into the repository's DCP store: `.git/dcp`, a git repository
+of its own, so the repository's refs, `git log --all` and graph views stay as
+they were. A branch without data lists its files as usual.
 
 In the list, the Committed group reads down the tech stack: UI first, then
 API, Logic, Data, DB and System, and it ends at the lowest Layer the branch
@@ -140,6 +141,8 @@ or directly where `env -S` works):
 bin/dcp story story.json       # store the Story its author tells
 bin/dcp trace                  # run tests/*_test.lua on both sides
 bin/dcp trace tests/x_test.lua # or only some tests
+bin/dcp trace --working        # trace the working copy, changes not committed included
+bin/dcp push                   # share the Story and run counts on origin
 ```
 
 `story` takes a short form a person or a coding agent can write: a `gist`,
@@ -151,9 +154,17 @@ test with a line hook on the changed lines, and records the values each line
 mentions, what the test printed, how often each line ran, and where each test
 first behaves differently than before.
 
-Values and output go in `refs/dcp-trace/*`, apart from `refs/dcp/*`, because
-they may hold what a program printed: push `refs/dcp/*` to share the Story and
-run counts, and `refs/dcp-trace/*` only when that output is safe to share.
+`--working` (for `story` too) stores data for what is on disk, named by its
+tree, so the diffs of staged and unstaged changes show it as well. A file
+edited since keeps no Facts, and the Ribbon says it was edited since the tests
+last ran it. Once you commit what was traced, the commit has the same tree, and
+its diff finds that data with nothing more to do.
+
+Nothing is shared unless you push it. `bin/dcp push [REMOTE]` sends the Story,
+explanations and run counts. Values and output are kept apart, because they may
+hold what a program printed, and go only with `--with-traces`, when that output
+is safe to share. Deleting `.git/dcp` forgets all DCP data and touches nothing
+else.
 
 ## Keys and mouse
 

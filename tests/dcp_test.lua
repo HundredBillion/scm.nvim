@@ -1,6 +1,7 @@
--- A Story stored as DCP data: a commit under refs/dcp/<head>/<base> whose
--- tree holds story/<id>.json, anchors.json and counts.json. scm.dcp reads it
--- with plain git and tells it as a Story.
+-- A Story stored as DCP data: a commit under refs/dcp/<head>/<base> in the
+-- DCP store (.git/dcp, a git repository of its own) whose tree holds
+-- story/<id>.json, anchors.json and counts.json. scm.dcp reads it with plain
+-- git and tells it as a Story.
 vim.env.XDG_CACHE_HOME, vim.env.XDG_DATA_HOME = vim.fn.tempname(), vim.fn.tempname()
 vim.opt.runtimepath:prepend(vim.uv.cwd())
 local Dcp = require('scm.dcp')
@@ -25,6 +26,13 @@ vim.fn.writefile(body, root .. '/src/geometry.rs')
 git(nil, 'commit', '-am', 'change')
 local head = git(nil, 'rev-parse', 'HEAD')
 local blob = git(nil, 'rev-parse', 'HEAD:src/geometry.rs')
+local store = root .. '/.git/dcp'
+assert(vim.system({'git', 'init', '-q', '--bare', store}):wait().code == 0)
+local function stored(input, ...)
+  local result = vim.system(vim.list_extend({'git', '--git-dir', store}, {...}), {text=true, stdin=input}):wait()
+  assert(result.code == 0, result.stderr)
+  return vim.trim(result.stdout)
+end
 
 -- What a producer stored. The predicted story is older; an authored one wins.
 local function story(kind, title)
@@ -52,17 +60,17 @@ local function story(kind, title)
       or '2026-11-27T00:00:00Z'},
   }
 end
-local function write(text) return git(text, 'hash-object', '-w', '--stdin') end
-local stories = git(('100644 blob %s\tpredicted.json\n100644 blob %s\tauthored.json\n'):format(
+local function write(text) return stored(text, 'hash-object', '-w', '--stdin') end
+local stories = stored(('100644 blob %s\tpredicted.json\n100644 blob %s\tauthored.json\n'):format(
   write(vim.json.encode(story('predicted', 'Guessed'))), write(vim.json.encode(story('authored', 'Tests run a helper')))),
   'mktree')
 local anchors = write(vim.json.encode({afn={blob=blob, range={19, 0, 20, 0}}, a20={blob=blob, range={19, 0, 20, 0}}}))
 local counts = write(vim.json.encode({runs={}, lines={}, untested={'a20'}}))
 local manifest = write(vim.json.encode({storageVersion=1, protocolVersion='2026-11-27', base=base, head=head}))
-local tree = git(('100644 blob %s\tanchors.json\n100644 blob %s\tcounts.json\n100644 blob %s\tmanifest.json\n040000 tree %s\tstory\n')
+local tree = stored(('100644 blob %s\tanchors.json\n100644 blob %s\tcounts.json\n100644 blob %s\tmanifest.json\n040000 tree %s\tstory\n')
   :format(anchors, counts, manifest, stories), 'mktree')
-local commit = git(nil, 'commit-tree', tree, '-m', 'dcp: ' .. base .. '..' .. head)
-git(nil, 'update-ref', ('refs/dcp/%s/%s'):format(head, base), commit)
+local commit = stored(nil, 'commit-tree', tree, '-m', 'dcp: ' .. base .. '..' .. head)
+stored(nil, 'update-ref', ('refs/dcp/%s/%s'):format(head, base), commit)
 
 local function read(entry)
   local result, finished

@@ -6,10 +6,12 @@
 --            before and after, Space again opens every run, what the line
 --            printed and why; Esc folds it
 --   Ribbon   one row at the bottom of the diff: the last output at or above
---            the cursor, and the line that printed it
--- The Facts come from a source (by default the DCP data stored in the
--- repository, read by scm.dcp) and are shown only for a diff of committed
--- changes, which is what DCP data is recorded for.
+--            the cursor, and the line that printed it; or, for a file
+--            edited since it was traced, that it was
+-- The Facts come from a source (by default the DCP data in the repository's
+-- DCP store, read by scm.dcp), for a diff of any Change Group: committed
+-- changes, and staged and unstaged ones when a producer stored data for the
+-- working copy.
 local Facts = require('scm.facts')
 local M = {}
 local ns = vim.api.nvim_create_namespace('scm.lens')
@@ -52,13 +54,16 @@ local function place(view, facts)
   local head = (facts.head or {})[spec.path] or {}
   local base = (facts.base or {})[spec.orig or spec.path] or {}
   local old = Facts.pair(view.meta, view.hunks)
-  local lens = {now = {}, was = {}, level = 0, revision = view.revision}
-  local any = false
+  -- A file edited since its data was stored: say so, rather than show nothing.
+  local stale = (facts.stale or {})[spec.path] and spec.path or nil
+  local lens = {now = {}, was = {}, level = 0, revision = view.revision, stale = stale}
+  local any = stale ~= nil
   for row, line in ipairs(view.meta) do
     lens.now[row] = line.new and Facts.normalise(head[line.new]) or nil
     lens.was[row] = old[row] and Facts.normalise(base[old[row]]) or nil
-    any = any or lens.now[row] ~= nil or lens.was[row] ~= nil
+    lens.marked = lens.marked or lens.now[row] ~= nil or lens.was[row] ~= nil
   end
+  any = any or lens.marked
   view.lens = any and lens or nil
 end
 
@@ -66,7 +71,7 @@ end
 -- gutter stays as narrow as before.
 function M.sign(view, row)
   local lens = lens_of(view)
-  if not lens then return '' end
+  if not (lens and lens.marked) then return '' end
   local fact = lens.now[row]
   if fact and fact.differs then return '%#ScmSignDiffers#◆' end
   if fact and fact.untested then return '%#ScmSignUntested#⚠' end
@@ -80,11 +85,15 @@ end
 
 local function draw_ribbon(view, lens, win, row)
   local shown = lens.level < 2 and Facts.ribbon(lens.now, row)
+  if not shown and lens.stale then
+    shown = {text = 'edited since the tests last ran it', row = row, stale = true}
+  end
   if not shown or vim.api.nvim_win_get_height(win) < 4 then close_ribbon(lens); return end
   local line = view.meta[shown.row]
-  local where = (' %s:%d '):format(vim.fs.basename(view.spec.path), line and line.new or 0)
+  local where = shown.stale and (' %s '):format(vim.fs.basename(view.spec.path))
+    or (' %s:%d '):format(vim.fs.basename(view.spec.path), line and line.new or 0)
   local width = math.max(10, vim.api.nvim_win_get_width(win) - 2)
-  local said = ' › ' .. shown.text
+  local said = (shown.stale and ' ' or ' › ') .. shown.text
   local room = width - vim.fn.strdisplaywidth(where)
   said = require('scm.ui').truncate(said, math.max(4, room))
   local text = said .. (' '):rep(math.max(0, room - vim.fn.strdisplaywidth(said))) .. where
@@ -95,8 +104,8 @@ local function draw_ribbon(view, lens, win, row)
   local buf = lens.ribbon_buf
   vim.api.nvim_buf_set_lines(buf, 0, -1, false, {text})
   vim.api.nvim_buf_clear_namespace(buf, ns, 0, -1)
-  vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {end_col = #said, hl_group = shown.stream == 2 and 'ScmRolloutWarn'
-    or 'ScmRibbon'})
+  vim.api.nvim_buf_set_extmark(buf, ns, 0, 0, {end_col = #said, hl_group = shown.stale and 'ScmRibbonWhere'
+    or shown.stream == 2 and 'ScmRolloutWarn' or 'ScmRibbon'})
   vim.api.nvim_buf_set_extmark(buf, ns, 0, #said, {end_col = #text, hl_group = 'ScmRibbonWhere'})
   local config = {relative = 'win', win = win, row = vim.api.nvim_win_get_height(win) - 1, col = 0, width = width,
     height = 1, focusable = false, style = 'minimal', zindex = 40, noautocmd = true}
@@ -213,10 +222,11 @@ local function redraw(view)
   end
 end
 
+local GROUPS = {committed = true, staged = true, changes = true}
 local function entry_of(view)
   local spec = view.spec
-  if spec.group ~= 'committed' or not spec.base or not spec.repo then return nil end
-  return {path = spec.repo, comparison_base = spec.base}
+  if not GROUPS[spec.group] or not spec.base or not spec.repo then return nil end
+  return {path = spec.repo, comparison_base = spec.base, view = spec.group}
 end
 
 -- Ask for the Facts of a diff's branch, and show them once they arrive.

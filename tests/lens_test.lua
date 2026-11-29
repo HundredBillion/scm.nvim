@@ -122,5 +122,30 @@ press(']d')
 assert(vim.api.nvim_win_get_cursor(win)[1] == row_of(10), 'the next line that behaves differently')
 press(']u')
 assert(vim.api.nvim_win_get_cursor(win)[1] == row_of(20), 'the next untested line')
+
+-- A diff of changes not committed yet shows Facts too; for a file edited
+-- since it was traced, the Ribbon says so.
+local wanted
+diff.setup({facts = function(entry, done)
+  wanted = entry
+  done({head = {}, base = {}, stale = {['cart.lua'] = true}})
+end})
+vim.fn.writefile(vim.list_extend(vim.deepcopy(body), {'-- edited'}), root .. '/cart.lua')
+local working
+diff.open({repo = root, path = 'cart.lua', file = root .. '/cart.lua', group = 'changes', base = base},
+  function(b) working = b end)
+assert(vim.wait(5000, function() return working end), 'the diff of changes opens')
+assert(vim.wait(3000, function() return wanted end) and wanted.view == 'changes' and wanted.comparison_base == base,
+  'the Facts are asked for the working copy: ' .. vim.inspect(wanted))
+local note
+assert(vim.wait(3000, function()
+  require('scm.lens').update(win)
+  for _, w in ipairs(vim.api.nvim_tabpage_list_wins(0)) do
+    local line = vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(w), 0, 1, false)[1] or ''
+    if vim.api.nvim_win_get_config(w).relative ~= '' and line:find('edited since', 1, true) then note = line end
+  end
+  return note
+end), 'the Ribbon says the file was edited since')
+assert(note:find('cart.lua', 1, true) and not gutter(1):find('[◆⚠]'), note)
 print('lens ok')
 vim.cmd('qa!')
