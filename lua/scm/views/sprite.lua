@@ -135,6 +135,22 @@ function M.rows(opts, rows, ui, assets)
         file_icon(item, row.label, 'dir', row.expanded)
       end
       ancestors[depth + 1] = row.id
+    elseif kind == 'chapter' then
+      item.leading = control(assets, row.expanded and 'chevron-down' or 'chevron-right', fg, 3)
+      item.bold = row.expanded or nil
+      if row.untested then item.badge = {text='⚠'} elseif row.done then item.badge = {text='✓'} end
+    elseif kind == 'step' then
+      -- Until Sprite draws the call tree natively, a step is the text the
+      -- terminal Panel draws: its guides, its dot and its name.
+      local text = {}
+      for _, piece in ipairs(require('scm.story').pieces(row)) do text[#text + 1] = piece[1] end
+      item.text = clip(table.concat(text))
+      item.indent = INDENT * (depth - #(row.guides or {}))
+      item.description = row.description and clip(row.description) or nil
+      if row.untested then item.badge = {text='⚠'} elseif row.loop then item.badge = {text='×' .. row.loop} end
+    elseif kind == 'gist' then
+      item.description = clip(row.label or '')
+      item.text = ' '
     elseif kind == 'file' then
       -- In a tree, a file keeps the space of the chevron it does not have,
       -- so its icon lines up with the folders beside it.

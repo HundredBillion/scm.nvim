@@ -54,6 +54,20 @@ single-child folders joined into one row. Switch with `t`, the list/tree
 button in the "Changes" header, or `view = "tree"` in `opts` to start in the
 tree.
 
+A third press of `t` tells the branch's Story in place of the Committed
+files: one line saying what the change does, then Chapters of changes that
+belong together, each an indented call tree in the order the code runs.
+`╰ ○ child_command` is a changed call not read yet, `●` one already read, `◌`
+another program it starts, and the call being read sits in a blue box with
+the lines leading to it lit. Enter on a call opens its diff at its line. `f`
+lists the full stack, with the unchanged calls in between. `×3` says a call
+ran three times and `⚠` that no test reaches it.
+
+A Story is read from the branch's DCP (Diff Context Protocol) data, written by
+a DCP producer into the repository's DCP store: `.git/dcp`, a git repository
+of its own, so the repository's refs, `git log --all` and graph views stay as
+they were. A branch without data lists its files as usual.
+
 In the list, the Committed group reads down the tech stack: UI first, then
 API, Logic, Data, DB and System, and it ends at the lowest Layer the branch
 touches. Within a Layer files are in path order, and a Layer's tests follow its
@@ -97,6 +111,61 @@ require("scm").setup({
 })
 ```
 
+## What the tests saw
+
+In a diff of committed changes, SCM shows what the tests saw, and stays
+quiet until asked:
+
+- The gutter marks only two kinds of line: `◆` behaves differently than
+  before the change, `⚠` is changed and no test runs it. `]d` / `[d` and
+  `]u` / `[u` go to the next or previous of each.
+- The cursor's line shows one faint value at its end: the value it wrote
+  the first time it ran.
+- `Space` peeks under the line: the value before the change and after it.
+  `Space` again opens the Rollout: every run (test, iteration, values), what
+  the line printed, and why it was written. `Esc` folds it.
+- The Ribbon, one row at the bottom of the diff, shows the last output at or
+  above the cursor and the line that printed it.
+- In a diff opened from the Story, `n` / `N` go to the next or previous
+  Step in the order the code runs (marking the one left behind read), and `x`
+  marks the Step read, or unread again.
+
+A value an Explainer guessed, not seen in a run, always says `predicted`.
+
+### Writing DCP data
+
+`bin/dcp` stores DCP data for the branch you are on (run it with `nvim -l`,
+or directly where `env -S` works):
+
+```sh
+bin/dcp story story.json       # store the Story its author tells
+bin/dcp trace                  # run tests/*_test.lua on both sides
+bin/dcp trace tests/x_test.lua # or only some tests
+bin/dcp trace --working        # trace the working copy, changes not committed included
+bin/dcp push                   # share the Story and run counts on origin
+```
+
+`story` takes a short form a person or a coding agent can write: a `gist`,
+`chapters` (each a `title` and `calls`, a call tree of `{name, path, line,
+last, context, process, children}`), and `lines` (`{path, line, gist,
+before, detail, predicted}`: why a line was written). `trace` is a tracer for
+Lua tested with `nvim -l`: it checks out the head and the base, runs each
+test with a line hook on the changed lines, and records the values each line
+mentions, what the test printed, how often each line ran, and where each test
+first behaves differently than before.
+
+`--working` (for `story` too) stores data for what is on disk, named by its
+tree, so the diffs of staged and unstaged changes show it as well. A file
+edited since keeps no Facts, and the Ribbon says it was edited since the tests
+last ran it. Once you commit what was traced, the commit has the same tree, and
+its diff finds that data with nothing more to do.
+
+Nothing is shared unless you push it. `bin/dcp push [REMOTE]` sends the Story,
+explanations and run counts. Values and output are kept apart, because they may
+hold what a program printed, and go only with `--with-traces`, when that output
+is safe to share. Deleting `.git/dcp` forgets all DCP data and touches nothing
+else.
+
 ## Keys and mouse
 
 | Key | Action |
@@ -110,7 +179,8 @@ require("scm").setup({
 | `x` | Discard the changes to a file under Changes, after confirming. |
 | `c` | Type a commit message. |
 | Ctrl-Enter (⌘Enter in the dock) | Commit. |
-| `t` | Switch between list and tree. |
+| `t` | Switch between list, tree and the branch's Story. |
+| `f` | In the Story, list the full stack, or only the changed calls again. |
 | `m` | Open the menu: view, refresh, commit, stage all, unstage all. |
 | `r` | Refresh. |
 | Escape | Return to the editor. |
@@ -278,6 +348,8 @@ than your colour scheme's own.
 | `native.colors` | VS Code dark | Overrides for native colour roles such as `background`, `foreground`, `button_background` and `count_background`. |
 | `native.icon_theme` | found automatically | A directory holding an unpacked VS Code file-icon theme, or `false` for plain icons. |
 | `review` | on | How a diff explains itself; see above. `false` turns it off. |
+| `story` | DCP data | Where a branch's Story comes from: `function(entry, done)` calling `done(story)` or `done(nil)`; `false` turns the Story off. |
+| `facts` | DCP data | Where a diff's Facts (what the tests saw at each line) come from: `function(entry, done)` calling `done({head = {[path] = {[line] = fact}}, base = ...})` or `done(nil)`; see `lua/scm/facts.lua`. `false` turns them off. |
 | `confirm` | Neovim's prompt | `function(message, choices)` returning true to proceed; replaces the discard and stage-all prompts. |
 
 File icons come from a VS Code file-icon theme. With none named, SCM uses the

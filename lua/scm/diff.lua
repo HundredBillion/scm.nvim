@@ -6,6 +6,7 @@ local M = {}
 local ns = vim.api.nvim_create_namespace('scm.diff')
 local text_diff = vim.text and vim.text.diff or vim.diff
 local Review = require('scm.review')
+local Lens = require('scm.lens')
 local Ui = require('scm.ui')
 local Process = require('scm.process')
 
@@ -75,8 +76,8 @@ function M.merge(old, new)
     added, removed = added + count_b, removed + count_a
   end
   while b <= #new do
-    put(new[b], ' ', b)
-    b = b + 1
+    put(new[b], ' ', b, a <= #old and a or nil)
+    a, b = a + 1, b + 1
   end
   return lines, meta, hunks, {added=added, removed=removed}
 end
@@ -160,8 +161,12 @@ function M.gutter()
   local line = view.meta[vim.v.lnum]
   -- A diff with a Tour marks the lines of the step the reader is on.
   local tour = Review.has_gutter(view)
-  if not line or vim.v.virtnum ~= 0 then return (' '):rep(width + 3 + (tour and 1 or 0)) end
-  local mark = tour and Review.gutter(view, vim.v.lnum, vim.fn.line('.')) or ''
+  -- A diff with Facts marks the lines that need a look: its Signal.
+  local signal = Lens.sign(view, vim.v.lnum)
+  if not line or vim.v.virtnum ~= 0 then
+    return (' '):rep(width + 3 + (tour and 1 or 0) + (signal ~= '' and 1 or 0))
+  end
+  local mark = signal .. (tour and Review.gutter(view, vim.v.lnum, vim.fn.line('.')) or '')
   local number = line.new and ('%' .. width .. 'd'):format(line.new) or (' '):rep(width)
   if line.kind == '+' then return mark .. '%#ScmDiffAddNr# ' .. number .. '%#ScmDiffAddSign#+ ' end
   if line.kind == '-' then return mark .. '%#ScmDiffDeleteNr# ' .. number .. '%#ScmDiffDeleteSign#- ' end
@@ -446,6 +451,20 @@ function M.jump(direction, win)
   return true
 end
 
+-- Put the cursor on the row that shows line `number` of the new file.
+function M.show_line(win, number)
+  local view = view_in(win)
+  if not view or not number then return false end
+  for row, line in ipairs(view.meta) do
+    if line.new == number then
+      vim.api.nvim_win_set_cursor(win, {row, 0})
+      vim.api.nvim_win_call(win, function() vim.cmd('normal! zz') end)
+      return true
+    end
+  end
+  return false
+end
+
 -- Open the file itself over its diff, at the line the cursor is on.
 function M.open_file(win)
   win = win or vim.api.nvim_get_current_win()
@@ -488,9 +507,11 @@ local function create(spec, name)
     vim.keymap.set('n', key, run, {buffer=buf, nowait=true})
   end
   Review.keys(buf)
+  Lens.keys(buf)
   vim.api.nvim_create_autocmd('BufWipeout', {buffer=buf, once=true, callback=function()
     views[buf], by_name[name] = nil, nil
     Review.detach(view)
+    Lens.detach(view)
   end})
   return view
 end
@@ -536,6 +557,7 @@ function M.open(spec, done)
     end
     rulers_sync()
     Review.attach(view)
+    Lens.attach(view)
     if done then done(view.buf) end
   end)
 end
@@ -559,6 +581,7 @@ function M.reload()
       end
       rulers_sync()
       Review.attach(view)
+      Lens.attach(view)
     end)
   end
 end
@@ -577,8 +600,12 @@ end
 function M.setup(opts)
   M.highlights()
   Review.setup((opts or {}).review, function(buf) return views[buf] end)
+  Lens.setup((opts or {}).facts, function(buf) return views[buf] end)
   local group = vim.api.nvim_create_augroup('ScmDiff', {clear=true})
-  vim.api.nvim_create_autocmd('ColorScheme', {group=group, callback=M.highlights})
+  vim.api.nvim_create_autocmd('ColorScheme', {group=group, callback=function()
+    M.highlights()
+    Lens.highlights()
+  end})
   vim.api.nvim_create_autocmd({'BufWinEnter', 'BufEnter'}, {group=group, callback=function()
     sync(vim.api.nvim_get_current_win())
     rulers_sync()

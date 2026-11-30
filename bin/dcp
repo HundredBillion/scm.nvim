@@ -1,0 +1,84 @@
+#!/usr/bin/env -S nvim -l
+-- dcp — store DCP (Diff Context Protocol) data for the change on this branch,
+-- for any DCP reader (scm.nvim's Story and diff read it):
+--
+--   bin/dcp story [--base REV] [--head REV] [--working] FILE
+--                          store an authored Story (FILE may be - for stdin)
+--   bin/dcp trace [--base REV] [--head REV] [--working] [TEST...]
+--                          run Lua tests (nvim -l) on both sides and store
+--                          what the changed lines did
+--   bin/dcp promote        give HEAD the data of the working copy it was
+--                          committed from (push does this too)
+--   bin/dcp push [REMOTE] [--with-traces]
+--                          push refs/dcp/* (and refs/dcp-trace/* with
+--                          --with-traces) to REMOTE, origin by default
+--
+-- --working stores data for the working copy as it is on disk, changes not
+-- yet committed included. The base defaults to where HEAD left origin/HEAD,
+-- main or master. Data is kept in the DCP store, a git repository of its own
+-- at .git/dcp: nothing is added to this repository's refs. Run it from inside
+-- the repository.
+local here = debug.getinfo(1, 'S').source:sub(2)
+local root = vim.fs.dirname(vim.fs.dirname(vim.uv.fs_realpath(here) or here))
+vim.opt.runtimepath:prepend(root)
+
+local function fail(text)
+  io.stderr:write('dcp: ' .. text .. '\n')
+  os.exit(1)
+end
+
+local args, opts, rest = _G.arg, {}, {}
+local command = args[1]
+local i = 2
+while args[i] do
+  local a = args[i]
+  if a == '--base' or a == '--head' then
+    opts[a:sub(3)] = args[i + 1] or fail(a .. ' needs a revision')
+    i = i + 2
+  elseif a == '--working' or a == '--with-traces' then
+    opts[a:sub(3):gsub('%-', '_')] = true
+    i = i + 1
+  else
+    rest[#rest + 1] = a
+    i = i + 1
+  end
+end
+local repo = vim.trim(vim.fn.system({'git', 'rev-parse', '--show-toplevel'}))
+if vim.v.shell_error ~= 0 then fail('run this inside a git repository') end
+
+local Store = require('dcp.store')
+local ok, err = pcall(function()
+  if command == 'story' then
+    local file = rest[1] or fail('story needs a FILE, or - for stdin')
+    local text = file == '-' and io.read('*a') or table.concat(vim.fn.readfile(file), '\n')
+    local form = vim.json.decode(text)
+    local ref, id = require('dcp.story').store(repo, form, opts)
+    print(('stored story %s in %s'):format(id, ref))
+  elseif command == 'trace' then
+    opts.tests = rest
+    opts.log = function(text) io.stderr:write(text .. '\n') end
+    local ref, trace_ref = require('dcp.lua_tracer').trace(repo, opts)
+    print(('stored runs in %s\nstored values and output in %s (push it only if that is safe to share)')
+      :format(ref, trace_ref))
+  elseif command == 'promote' then
+    local written = Store.promote(repo, opts.base, opts.head)
+    print(#written > 0 and ('promoted to ' .. table.concat(written, ', ')) or 'nothing to promote')
+  elseif command == 'push' then
+    Store.promote(repo, opts.base, opts.head)
+    local remote = rest[1] or 'origin'
+    local url = Store.git(repo, {'remote', 'get-url', '--push', remote}) or fail('no remote named ' .. remote)
+    -- The store is somewhere else: a remote that is a relative path is relative to the repository.
+    if not url:match('^%a[%w+.-]*://') and not url:match('^[^/]+:') and url:sub(1, 1) ~= '/' then
+      url = vim.fs.normalize(repo .. '/' .. url)
+    end
+    local specs = {'refs/dcp/*:refs/dcp/*'}
+    if opts.with_traces then specs[2] = 'refs/dcp-trace/*:refs/dcp-trace/*' end
+    local out, err = Store.store(repo, vim.list_extend({'push', url}, specs))
+    if not out then fail(err) end
+    print(('pushed %s to %s%s'):format(table.concat(specs, ' '), remote,
+      opts.with_traces and '' or ' (values and output stay here: --with-traces sends them)'))
+  else
+    fail('usage: dcp story FILE | dcp trace [TEST...] | dcp promote | dcp push   (see the top of bin/dcp)')
+  end
+end)
+if not ok then fail(tostring(err)) end

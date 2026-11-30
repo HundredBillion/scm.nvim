@@ -18,6 +18,27 @@ local function line(row, ui, width)
     local text = '✓ ' .. label
     local left = math.max(0, math.floor((width - vim.fn.strdisplaywidth(text)) / 2))
     return {text=string.rep(' ', left) .. text, marks={}, line_hl='ScmButton'}
+  elseif kind == 'gist' then
+    return {text=' ' .. pad .. label, marks={{0, -1, 'ScmStoryGist'}}}
+  elseif kind == 'step' then
+    -- Guides and dots draw the call tree; the step being read sits in a box.
+    local Story = require('scm.story')
+    local text = ' ' .. string.rep('  ', (row.depth or 0) - #(row.guides or {}))
+    local marks = {}
+    for _, piece in ipairs(Story.pieces(row)) do
+      marks[#marks + 1] = {#text, #text + #piece[1], piece[2]}
+      text = text .. piece[1]
+    end
+    if row.mark == 'now' then marks[#marks + 1] = {#text, #text, 'ScmStoryNow', eol=true} end
+    if row.description then
+      local from = #text + 1
+      text = text .. ' ' .. row.description
+      marks[#marks + 1] = {from, #text, row.mark == 'now' and 'ScmStoryNow' or 'ScmDescription'}
+    end
+    local right
+    if row.untested then right = {'⚠ ', 'ScmStoryWarn'}
+    elseif row.loop then right = {'×' .. row.loop .. ' ', 'ScmStoryLoop'} end
+    return {text=text, marks=marks, right=right}
   elseif kind == 'note' then
     if not row.error then return {text=' ' .. pad .. label, marks={{0, -1, 'ScmDescription'}}} end
     return {text=' ' .. pad .. '! ' .. label, marks={{0, -1, 'DiagnosticWarn'}}}
@@ -37,7 +58,9 @@ local function line(row, ui, width)
     marks[#marks + 1] = {from, #text, 'ScmDescription'}
   end
   local right
-  if row.badge then right = {row.badge.text .. ' ', row.badge.hl or 'Normal'}
+  if kind == 'chapter' and row.untested then right = {'⚠ ', 'ScmStoryWarn'}
+  elseif kind == 'chapter' and row.done then right = {'✓ ', 'ScmStoryDone'}
+  elseif row.badge then right = {row.badge.text .. ' ', row.badge.hl or 'Normal'}
   elseif row.count then right = {' ' .. row.count .. ' ', 'ScmCount'} end
   return {text=text, marks=marks, right=right}
 end
@@ -75,7 +98,7 @@ function M.open(opts, action, closed)
     ui = ui or {}
     self.ui = ui
     local width = vim.api.nvim_win_is_valid(self.win) and vim.api.nvim_win_get_width(self.win) or (opts.width or 36)
-    local lines = {' Source Control', (ui.folded and ' ▸ ' or ' ▾ ') .. 'Changes  ' .. (ui.mode == 'tree' and '[tree]' or '[list]')}
+    local lines = {' Source Control', (ui.folded and ' ▸ ' or ' ▾ ') .. 'Changes  ' .. '[' .. (ui.mode or 'list') .. ']'}
     local decorations = {}
     for i, row in ipairs(rows) do
       decorations[i] = line(row, ui, width)

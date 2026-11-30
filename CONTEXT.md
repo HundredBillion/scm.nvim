@@ -163,6 +163,59 @@ The drawing of how a line gets run: the functions on the way to it, in lanes
 that are moments in time (right away, later, outside the program).
 _Avoid_: call stack, stack trace, call graph
 
+**Story**:
+A branch's change told in the order it runs: one line saying what it does,
+then Chapters. In the story View Mode it is listed in place of the Committed
+files. It comes from a Story source, such as a DCP record, and is the same
+whichever source told it.
+_Avoid_: summary, walkthrough, tour (a Review's Tour is one file's)
+
+**Chapter**:
+One part of a Story: changes that belong together, listed as a call tree of
+Steps. Only the Chapter being read is open.
+_Avoid_: group (a Change Group), cohort, layer (a Layer)
+
+**Step**:
+One call in a Chapter's call tree, indented under the call that runs it, in
+the order it runs. A Step is changed code, unchanged code that joins changed
+calls (listed only in the full stack), another program it starts, or what the
+program printed there. The Step being read is the one the reader last opened.
+_Avoid_: node, frame, hop
+
+**Facts**:
+What a changed line did when the tests ran: how often it ran, the values it
+held each time, what it printed, whether it behaves differently than before,
+and why it was written. Observed by a tracer, or predicted by an Explainer
+and always labelled so. They belong to the file's content: a file edited
+since it was traced has none until it is traced again.
+_Avoid_: trace (the stored record), annotations, hints
+
+**DCP store**:
+Where a repository's DCP data is kept: `.git/dcp`, a git repository of its
+own, so DCP data never shows among the repository's refs or in its history
+views. Shared only by `dcp push`.
+_Avoid_: DCP refs (they live in the store), cache
+
+**Signal**:
+The one mark the diff's gutter gives a line that needs a look: ◆ it behaves
+differently than before, ⚠ it is changed and no test runs it. Other lines
+have none.
+_Avoid_: sign, badge, diagnostic
+
+**Whisper**:
+The one faint value at the end of the cursor's line in a diff.
+_Avoid_: inlay hint, virtual text, inline value
+
+**Rollout**:
+The drawer that opens under the cursor's line: first a peek at the value
+before and after the change, then every run, the output and why.
+_Avoid_: popup, hover, Pane (the Review's side window)
+
+**Ribbon**:
+The one row at the bottom of a diff: the last output at or above the cursor,
+and the line that printed it.
+_Avoid_: console, output panel, Strip (the Flow Map's)
+
 **Refresh**:
 Recalculation of Repo Entries after relevant user activity. A Refresh targets
 the containing repository after a save, or all discovered repositories when the
