@@ -29,7 +29,10 @@ local blob = git(nil, 'rev-parse', 'HEAD:src/geometry.rs')
 local store = root .. '/.git/dcp'
 assert(vim.system({'git', 'init', '-q', '--bare', store}):wait().code == 0)
 local function stored(input, ...)
-  local result = vim.system(vim.list_extend({'git', '--git-dir', store}, {...}), {text=true, stdin=input}):wait()
+  -- The store has no config of its own: give its commits an identity, as producers do.
+  local result = vim.system(vim.list_extend({'git', '--git-dir', store}, {...}), {text=true, stdin=input,
+    env={GIT_AUTHOR_NAME='DCP', GIT_AUTHOR_EMAIL='dcp@invalid', GIT_COMMITTER_NAME='DCP',
+      GIT_COMMITTER_EMAIL='dcp@invalid'}}):wait()
   assert(result.code == 0, result.stderr)
   return vim.trim(result.stdout)
 end
