@@ -6,95 +6,195 @@ local M = {}
 local worker = vim.api.nvim_get_runtime_file('bin/dcp-story-worker.lua', false)[1]
 
 local function run(action, input, done)
-  local ok = pcall(vim.system, {vim.v.progpath, '-l', worker, action},
+  local ok, process = pcall(vim.system, {vim.v.progpath, '-l', worker, action},
     {stdin=vim.json.encode(input), text=true, timeout=60000}, vim.schedule_wrap(function(result)
       done(result.code == 0 and Files.decode(result.stdout) or nil)
     end))
-  if not ok then vim.schedule(function() done(nil) end) end
+  if not ok then
+    vim.schedule(function() done(nil) end)
+  else
+    return function() pcall(process.kill, process, 15) end
+  end
+end
+
+local function lock_story(path)
+  local uv = vim.uv
+  local function take()
+    local fd, _, code = uv.fs_open(path, 'wx', 384)
+    return fd, code
+  end
+  local fd, code = take()
+  if not fd and code == 'EEXIST' then
+    local stat = uv.fs_stat(path)
+    if not stat then return nil, true end
+    local reader = uv.fs_open(path, 'r', 384)
+    local pid
+    if reader then
+      pid = tonumber(uv.fs_read(reader, 32, 0))
+      uv.fs_close(reader)
+    end
+    local _, _, signal_error
+    if pid then _, _, signal_error = uv.kill(pid, 0) end
+    if signal_error == 'ESRCH' or (not pid and os.time() - stat.mtime.sec > 600) then
+      local current = uv.fs_stat(path)
+      if current and current.ino == stat.ino then uv.fs_unlink(path) end
+      fd, code = take()
+    end
+  end
+  if not fd then return nil, code == 'EEXIST' end
+  local stat = uv.fs_fstat(fd)
+  local written = uv.fs_write(fd, tostring(uv.os_getpid()), 0)
+  uv.fs_close(fd)
+  local released
+  local function release()
+    if released then return end
+    released = true
+    local current = uv.fs_stat(path)
+    if current and stat and current.ino == stat.ino then uv.fs_unlink(path) end
+  end
+  if written then return release end
+  release()
 end
 
 function M.new(opts)
   local states, now = {}, (opts or {}).now or os.time
-  local controller, lookups = {}, {}
+  local controller, lookups, repos = {}, {}, {}
   local refresh_delay = 3600
 
   local function run_request(entry, at, manual, done)
     local repo = entry.path
     local tree = at.snapshot_tree
     local key = at.base .. '/' .. tree
-    local id = repo .. '\0' .. (entry.branch or '') .. '\0' .. at.base
-    local timestamp = vim.fs.joinpath(vim.fn.stdpath('state'), 'scm', 'story', vim.fn.sha256(id) .. '.json')
+    local id = repo .. '\0' .. at.base
+    local directory = vim.fs.joinpath(vim.fn.stdpath('state'), 'scm', 'story')
+    local timestamp = vim.fs.joinpath(directory, vim.fn.sha256(id) .. '.json')
     local state = states[id]
     if not state then
-      local previous = Files.read(timestamp)
+      local legacy = repo .. '\0' .. (entry.branch or '') .. '\0' .. at.base
+      local previous = Files.read(timestamp) or Files.read(vim.fs.joinpath(directory, vim.fn.sha256(legacy) .. '.json'))
       state = type(previous) == 'table' and previous or {}
       states[id] = state
     end
+    repos[repo] = state
+    local function persist()
+      pcall(Files.write, timestamp, {
+        key=state.key, changed=state.changed, started=state.started, previous=state.previous,
+      })
+    end
     if state.key ~= key or type(state.changed) ~= 'number' then
       state.key, state.changed, state.failed, state.manual = key, now(), nil, nil
-      pcall(Files.write, timestamp, {key=key, changed=state.changed})
+      persist()
     end
     state.done = done
     state.manual = state.manual or manual
-    if state.job == key then
+    local request = {}
+    state.resume, state.request = nil, request
+    local selected = vim.tbl_extend('force', entry, {snapshot=at})
+    if state.empty == key then
+      state.manual = nil
+      done(nil)
+      return
+    end
+    if state.job and state.job.key == key then
+      state.job.selected = selected
       state.manual = nil
       done(state.story, state.story and 'Updating Story…' or 'Preparing Story…')
       return
     end
-    local request = {}
-    state.resume = nil
-    state.request = request
-    local selected = vim.tbl_extend('force', entry, {snapshot=at})
     local function read(callback)
       Dcp.story(selected, function(story)
         if state.request == request then callback(story) end
       end)
     end
-    local function generate()
-      if state.job then done(state.story, 'Updating Story…'); return end
-      local service = Explainers.active()
-      state.job, state.manual = key, nil
-      done(state.story, state.story and 'Updating Story…' or 'Preparing Story…')
-      local function moved()
+    local function remember(story, snapshot)
+      state.story = story
+      local previous = {base=snapshot.base, head=snapshot.head, snapshot_tree=tree, tree=snapshot.tree, index=snapshot.index}
+      if state.started ~= key or not vim.deep_equal(state.previous, previous) then
+        state.started, state.previous = key, previous
+        persist()
+      end
+    end
+    local function generate(waiting)
+      local lock_path = vim.fs.joinpath(directory, vim.fn.sha256((at.store or repo) .. '\0' .. at.base .. '\0' .. tree) .. '.lock')
+      local release, busy = lock_story(lock_path)
+      if not release then
+        if busy then
+          if not waiting then done(state.story, 'Updating Story…') end
+          vim.defer_fn(function()
+            if state.request == request then generate(true) end
+          end, 500)
+        else
+          done(state.story, 'Could not update Story · use Source Control menu to retry')
+        end
+        return
+      end
+      local job = {key=key, release=release, selected=selected}
+      state.job, state.manual = job, nil
+      local function close_job()
+        release()
+        if state.job ~= job then return end
         state.job = nil
+        if state.key == key then return true end
         local resume = state.resume
         state.resume = nil
         if resume then resume() end
       end
-      local function finish_saved(saved)
-        if state.key ~= key then moved(); return end
-        if not saved then
-          state.job = nil
-          state.failed = key
-          state.done(state.story, 'Could not update Story · use Source Control menu to retry')
-          return
-        end
-        Dcp.story(selected, function(story)
-          if state.key ~= key then moved(); return end
-          state.job = nil
-          state.story = story
-          state.done(story, not story and 'Could not read saved Story' or nil, nil, story ~= nil)
+      local function fail()
+        if not close_job() then return end
+        state.failed = key
+        state.done(state.story, 'Could not update Story · use Source Control menu to retry')
+      end
+      local function read_latest(callback)
+        local expected = job.selected
+        Dcp.story(expected, function(story)
+          if state.job ~= job or state.key ~= key then close_job(); return end
+          if job.selected ~= expected then read_latest(callback); return end
+          callback(story, expected.snapshot)
         end)
       end
-      run('prompt', {repo=repo, at=at, style=service and service.style}, function(input)
-        if state.key ~= key or not input then finish_saved(false); return end
-        if not input.question then
-          state.job = nil
-          state.done(nil)
+      done(state.story, state.story and 'Updating Story…' or 'Preparing Story…')
+      if state.job ~= job then return end
+      read_latest(function(story, snapshot)
+        if story then
+          if not close_job() then return end
+          remember(story, snapshot)
+          state.done(story, nil, nil, true)
           return
         end
-        state.started = key
-        Explainers.ask(service, input.question, {cwd=repo, max_tokens=4096}, function(problem, answer)
-          local form = not problem and type(answer) == 'string' and #answer <= 65536
-            and require('scm.review.schema').decode(answer)
-          if type(form) ~= 'table' then finish_saved(false); return end
-          run('save', {repo=repo, at=at, form=form, partial=input.partial}, finish_saved)
+        local service = Explainers.active()
+        job.cancel = run('prompt', {repo=repo, at=at, style=service and service.style}, function(input)
+          if state.job ~= job or state.key ~= key then close_job(); return end
+          if not input then fail(); return end
+          if not input.question then
+            if not close_job() then return end
+            state.story, state.empty = nil, key
+            state.done(nil)
+            return
+          end
+          state.started = key
+          persist()
+          job.cancel = Explainers.ask(service, input.question, {cwd=repo, max_tokens=4096}, function(problem, answer)
+            if state.job ~= job or state.key ~= key then close_job(); return end
+            local form = not problem and type(answer) == 'string' and #answer <= 65536
+              and require('scm.review.schema').decode(answer)
+            if type(form) ~= 'table' then fail(); return end
+            job.saving, job.cancel = true, nil
+            run('save', {repo=repo, at=at, form=form, partial=input.partial}, function(saved)
+              job.saving = nil
+              if state.job ~= job or not saved or state.key ~= key then fail(); return end
+              read_latest(function(result, saved_snapshot)
+                if not close_job() then return end
+                if result then remember(result, saved_snapshot) end
+                state.done(result, not result and 'Could not read saved Story' or nil, nil, result ~= nil)
+              end)
+            end)
+          end)
         end)
       end)
     end
     local function missing()
       local remaining = refresh_delay - math.max(0, now() - state.changed)
-      if state.job and state.job ~= key then
+      if state.job and state.job.key ~= key then
         state.resume = function()
           if state.request == request then
             run_request(entry, at, state.manual, state.done)
@@ -112,12 +212,13 @@ function M.new(opts)
     read(function(story)
       if story then
         state.manual = nil
-        state.story = story
+        remember(story, at)
         done(story)
       elseif state.story or state.manual then
         missing()
       else
-        Dcp.story(entry, function(previous)
+        local fallback = state.previous and vim.tbl_extend('force', entry, {snapshot=state.previous}) or entry
+        Dcp.story(fallback, function(previous)
           if state.request ~= request then return end
           state.story = previous
           missing()
@@ -126,20 +227,47 @@ function M.new(opts)
     end)
   end
 
+  function controller:cancel(repo)
+    local lookup, state = lookups[repo], repos[repo]
+    lookups[repo], repos[repo] = nil, nil
+    if lookup and lookup.cancel then lookup.cancel() end
+    if not state then return end
+    local job = state.job
+    state.job, state.request, state.resume, state.done, state.manual = nil, nil, nil, nil, nil
+    if job and not job.saving then
+      if job.cancel then job.cancel() end
+      job.release()
+    end
+  end
+
   function controller:update(entry, manual, done)
+    local repo = entry.path
     if not entry.comparison_base or not entry.files or #entry.files == 0 then
-      done(nil)
+      self:cancel(repo)
+      local changed = Dcp.set_snapshot(entry, nil)
+      done(nil, nil, nil, changed)
       return
     end
-    local repo = entry.path
-    local id = repo .. '\0' .. (entry.branch or '') .. '\0' .. entry.comparison_base
-    local lookup = {manual=manual or (lookups[id] and lookups[id].manual)}
-    lookups[id] = lookup
-    run('snapshot', entry, function(at)
-      if lookups[id] ~= lookup then return end
-      lookups[id] = nil
-      if not at then done(nil, 'Could not inspect changes'); return end
-      run_request(entry, at, lookup.manual, done)
+    local previous = lookups[repo]
+    if previous and previous.entry == entry then
+      previous.done, previous.manual = done, manual or previous.manual
+      return
+    end
+    if previous and previous.cancel then previous.cancel() end
+    local lookup = {entry=entry, done=done, manual=manual or (previous and previous.manual
+      and previous.entry.branch == entry.branch and previous.entry.comparison_base == entry.comparison_base)}
+    lookups[repo] = lookup
+    lookup.cancel = run('snapshot', {path=repo, comparison_base=entry.comparison_base}, function(at)
+      if lookups[repo] ~= lookup then return end
+      lookups[repo] = nil
+      if not at then lookup.done(nil, 'Could not inspect changes'); return end
+      local state = repos[repo]
+      if state and state ~= states[repo .. '\0' .. at.base] then self:cancel(repo) end
+      local changed = Dcp.set_snapshot(entry, at)
+      run_request(entry, at, lookup.manual, function(story, message, remaining, saved)
+        lookup.done(story, message, remaining, saved or changed)
+        changed = nil
+      end)
     end)
   end
   return controller

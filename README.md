@@ -144,7 +144,10 @@ After a saved edit, SCM marks the old Story out of date. Once the observed
 changes have been stable for an hour, SCM updates while Source Control is
 open or the next time you open it. Choose **Update Story & Explanations**
 in the Source Control menu to generate immediately. An existing Story for
-the exact snapshot is reused. Large diffs may get a partial Story.
+the same comparison base and tree is reused across branches and commits.
+Large diffs may get a partial Story. If the working files cancel a set of
+staged changes, SCM can tell the Story of the staged snapshot and open its
+diff against the comparison base.
 
 ### Writing DCP data
 

@@ -188,7 +188,7 @@ function M.trace(repo, opts)
       end
     end
   end
-  local tree = Store.git(repo, {'rev-parse', head .. '^{tree}'})
+  local tree = at.snapshot_tree
   local ref, trace_ref = at.ref, at.trace_ref
   local files, trace_files, runs, results = {}, {}, {}, {}
   for _, side in ipairs({'head', 'base'}) do
@@ -240,61 +240,67 @@ function M.trace(repo, opts)
       if not ok then error(err, 0) end
     end
   end
-  -- Earlier runs of this tracer for the same tests are replaced.
-  local stored = Store.read(repo, ref, function(path) return path == 'anchors.json' or path:match('^runs/') end)
-  local stored_trace = Store.read(repo, trace_ref, function(path) return path == 'divergence.json' end)
-  for path, text in pairs(stored) do
-    local id = path:match('^runs/(.+)%.json$')
-    local ok, run = pcall(vim.json.decode, text or '')
-    if id and ok and type(run) == 'table' and run.inputs and run.inputs.tracer
-      and run.inputs.tracer.name == M.PRODUCER.name and results[run.test] then
-      files[path] = false
-      local key = sha256(run.test):sub(1, 16)
-      trace_files[('trace/%s/%s.jsonl'):format(key, id)] = false
-      trace_files[('output/%s/%s.jsonl'):format(key, id)] = false
-    elseif id and ok and type(run) == 'table' then
-      runs[id] = runs[id] or run
-    end
-  end
-  -- How often each line ran, over one run of each test, and the changed lines
-  -- no test reached.
-  local lines, reached, watched_head = {}, {}, {}
-  for _, run in pairs(runs) do
-    for anchor, n in pairs(run.counts or {}) do
-      if run.side == 'head' then watched_head[anchor] = true end
-      local item = lines[anchor] or {total = 0, byTest = {}}
-      lines[anchor] = item
-      item.total = item.total + n
-      item.byTest[run.test] = (item.byTest[run.test] or 0) + n
-      if n > 0 then reached[anchor] = true end
-    end
-  end
-  local untested = {}
-  for anchor in pairs(watched_head) do if not reached[anchor] then untested[#untested + 1] = anchor end end
-  table.sort(untested)
-  local run_ids = vim.tbl_keys(runs)
-  table.sort(run_ids)
-  files['counts.json'] = Store.encode({runs = run_ids, lines = lines, untested = Store.list(untested)})
-  -- Where each test first behaves differently than before.
-  local divergence = {}
-  local ok, old = pcall(vim.json.decode, stored_trace['divergence.json'] or '[]')
-  for _, item in ipairs(ok and type(old) == 'table' and old or {}) do
-    if type(item) == 'table' and not results[item.test] then divergence[#divergence + 1] = item end
-  end
-  for test, sides_run in pairs(results) do
-    if sides_run.head and sides_run.base then
-      divergence[#divergence + 1] = diverge(test, sides_run.base, sides_run.head, pairs_)
-    end
-  end
-  table.sort(divergence, function(a, b) return a.test < b.test end)
-  trace_files['divergence.json'] = Store.encode(Store.list(divergence))
-  files['anchors.json'] = Store.merge_anchors(stored['anchors.json'], anchors.spelled)
   at.files = Store.files(repo, at, changes)
-  files['manifest.json'] = Store.manifest(at, M.PRODUCER)
-  trace_files['manifest.json'] = Store.manifest(at, M.PRODUCER)
-  Store.write(repo, ref, files, at)
-  Store.write(repo, trace_ref, trace_files, at)
-  if at.tree then Store.prune(repo, base) end
+  Store.write_refs(repo, {ref, trace_ref}, function(parents)
+    local files, trace_files, runs = vim.deepcopy(files), vim.deepcopy(trace_files), vim.deepcopy(runs)
+    -- Earlier runs of this tracer for the same tests are replaced.
+    local stored = Store.read(repo, parents[ref], function(path)
+      return path == 'anchors.json' or path == 'manifest.json' or path:match('^runs/')
+    end)
+    local stored_trace = Store.read(repo, parents[trace_ref], function(path)
+      return path == 'divergence.json' or path == 'manifest.json'
+    end)
+    for path, text in pairs(stored) do
+      local id = path:match('^runs/(.+)%.json$')
+      local ok, run = pcall(vim.json.decode, text or '')
+      if id and ok and type(run) == 'table' and run.inputs and run.inputs.tracer
+        and run.inputs.tracer.name == M.PRODUCER.name and results[run.test] then
+        files[path] = false
+        local key = sha256(run.test):sub(1, 16)
+        trace_files[('trace/%s/%s.jsonl'):format(key, id)] = false
+        trace_files[('output/%s/%s.jsonl'):format(key, id)] = false
+      elseif id and ok and type(run) == 'table' then
+        runs[id] = runs[id] or run
+      end
+    end
+    -- How often each line ran, over one run of each test, and the changed lines
+    -- no test reached.
+    local lines, reached, watched_head = {}, {}, {}
+    for _, run in pairs(runs) do
+      for anchor, n in pairs(run.counts or {}) do
+        if run.side == 'head' then watched_head[anchor] = true end
+        local item = lines[anchor] or {total = 0, byTest = {}}
+        lines[anchor] = item
+        item.total = item.total + n
+        item.byTest[run.test] = (item.byTest[run.test] or 0) + n
+        if n > 0 then reached[anchor] = true end
+      end
+    end
+    local untested = {}
+    for anchor in pairs(watched_head) do if not reached[anchor] then untested[#untested + 1] = anchor end end
+    table.sort(untested)
+    local run_ids = vim.tbl_keys(runs)
+    table.sort(run_ids)
+    files['counts.json'] = Store.encode({runs = run_ids, lines = lines, untested = Store.list(untested)})
+    -- Where each test first behaves differently than before.
+    local divergence = {}
+    local ok, old = pcall(vim.json.decode, stored_trace['divergence.json'] or '[]')
+    for _, item in ipairs(ok and type(old) == 'table' and old or {}) do
+      if type(item) == 'table' and not results[item.test] then divergence[#divergence + 1] = item end
+    end
+    for test, sides_run in pairs(results) do
+      if sides_run.head and sides_run.base then
+        divergence[#divergence + 1] = diverge(test, sides_run.base, sides_run.head, pairs_)
+      end
+    end
+    table.sort(divergence, function(a, b) return a.test < b.test end)
+    trace_files['divergence.json'] = Store.encode(Store.list(divergence))
+    files['anchors.json'] = Store.merge_anchors(stored['anchors.json'], anchors.spelled)
+    files['manifest.json'] = Store.manifest(at, M.PRODUCER, stored['manifest.json'])
+    trace_files['manifest.json'] = Store.manifest(at, M.PRODUCER, stored_trace['manifest.json'])
+    return {[ref] = files, [trace_ref] = trace_files}
+  end, at)
+  if at.tree then Store.prune(repo, base, at.tree) end
   return ref, trace_ref
 end
 
