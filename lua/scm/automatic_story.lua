@@ -61,21 +61,33 @@ function M.new(opts)
   local controller, lookups, repos = {}, {}, {}
   local refresh_delay = 3600
 
+  local function branch_id(entry, base)
+    return entry.path .. '\0' .. (entry.branch or '') .. '\0' .. base
+  end
+
+  local function stop(state)
+    local job = state.job
+    state.job, state.request, state.resume, state.done, state.manual = nil, nil, nil, nil, nil
+    if job and not job.saving then
+      if job.cancel then job.cancel() end
+      job.release()
+    end
+  end
+
   local function run_request(entry, at, manual, done)
     local repo = entry.path
     local tree = at.snapshot_tree
     local key = at.base .. '/' .. tree
-    local id = repo .. '\0' .. at.base
+    local id = branch_id(entry, at.base)
     local directory = vim.fs.joinpath(vim.fn.stdpath('state'), 'scm', 'story')
     local timestamp = vim.fs.joinpath(directory, vim.fn.sha256(id) .. '.json')
     local state = states[id]
     if not state then
-      local legacy = repo .. '\0' .. (entry.branch or '') .. '\0' .. at.base
-      local previous = Files.read(timestamp) or Files.read(vim.fs.joinpath(directory, vim.fn.sha256(legacy) .. '.json'))
+      local previous = Files.read(timestamp)
       state = type(previous) == 'table' and previous or {}
       states[id] = state
     end
-    repos[repo] = state
+    repos[repo] = id
     local function persist()
       pcall(Files.write, timestamp, {
         key=state.key, changed=state.changed, started=state.started, previous=state.previous,
@@ -217,7 +229,8 @@ function M.new(opts)
       elseif state.story or state.manual then
         missing()
       else
-        local fallback = state.previous and vim.tbl_extend('force', entry, {snapshot=state.previous}) or entry
+        if not state.previous then missing(); return end
+        local fallback = vim.tbl_extend('force', entry, {snapshot=state.previous})
         Dcp.story(fallback, function(previous)
           if state.request ~= request then return end
           state.story = previous
@@ -228,23 +241,20 @@ function M.new(opts)
   end
 
   function controller:cancel(repo)
-    local lookup, state = lookups[repo], repos[repo]
+    local lookup = lookups[repo]
     lookups[repo], repos[repo] = nil, nil
     if lookup and lookup.cancel then lookup.cancel() end
-    if not state then return end
-    local job = state.job
-    state.job, state.request, state.resume, state.done, state.manual = nil, nil, nil, nil, nil
-    if job and not job.saving then
-      if job.cancel then job.cancel() end
-      job.release()
+    local prefix = repo .. '\0'
+    for id, state in pairs(states) do
+      if id:sub(1, #prefix) == prefix then stop(state) end
     end
+    return Dcp.set_snapshot({path=repo}, nil)
   end
 
   function controller:update(entry, manual, done)
     local repo = entry.path
     if not entry.comparison_base or not entry.files or #entry.files == 0 then
-      self:cancel(repo)
-      local changed = Dcp.set_snapshot(entry, nil)
+      local changed = self:cancel(repo)
       done(nil, nil, nil, changed)
       return
     end
@@ -261,8 +271,16 @@ function M.new(opts)
       if lookups[repo] ~= lookup then return end
       lookups[repo] = nil
       if not at then lookup.done(nil, 'Could not inspect changes'); return end
-      local state = repos[repo]
-      if state and state ~= states[repo .. '\0' .. at.base] then self:cancel(repo) end
+      local previous_id = repos[repo]
+      if previous_id and previous_id ~= branch_id(entry, at.base) then
+        local previous_state = states[previous_id]
+        local key = at.base .. '/' .. at.snapshot_tree
+        if previous_state.job and previous_state.job.key == key then
+          previous_state.done = function() end
+        else
+          stop(previous_state)
+        end
+      end
       local changed = Dcp.set_snapshot(entry, at)
       run_request(entry, at, lookup.manual, function(story, message, remaining, saved)
         lookup.done(story, message, remaining, saved or changed)

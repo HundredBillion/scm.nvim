@@ -29,7 +29,7 @@ git('add', '.')
 git('commit', '-qm', 'base')
 local base = git('rev-parse', 'HEAD')
 
-vim.fn.writefile({'++ b/header-lookalike'}, root .. '/z-file.txt')
+vim.fn.writefile({'++ b/header-lookalike updated'}, root .. '/z-file.txt')
 assert(vim.uv.fs_unlink(obsolete))
 local at = worker('snapshot', {path = root, comparison_base = base})
 assert(at.tree and not at.checkout, 'a Story snapshot needs only the tree')
@@ -56,7 +56,7 @@ local store_git = Store.store
 local competing = true
 local other_anchor = string.rep('c', 40)
 Store.store = function(repo, args, opts)
-  if competing and args[1] == 'update-ref' and opts and opts.stdin and opts.stdin:find(at.ref, 1, true) then
+  if competing and vim.tbl_contains(args, 'update-ref') and opts and opts.stdin and opts.stdin:find(at.ref, 1, true) then
     competing = false
     Store.write(repo, at.ref, {
       ['anchors.json'] = Store.encode({[other_anchor] = {blob = other_anchor, range = {0, 0, 1, 0}}}),
@@ -85,4 +85,42 @@ Store.prune(root, simulated.base, simulated.tree)
 assert(Store.read(root, recent)['counts.json'], 'pruning must keep the just-written tree across time ties')
 Store.prune(root, simulated.base, string.rep('1', #at.tree))
 assert(Store.read(root, recent)['counts.json'], 'another writer’s prune must preserve the same timestamp bucket')
+git('config', 'diff.suppressBlankEmpty', 'true')
+vim.fn.writefile({'context', '', 'old'}, root .. '/blank.txt')
+git('add', '-A')
+git('commit', '-qm', 'blank context fixture')
+local blank_base = git('rev-parse', 'HEAD')
+vim.fn.writefile({'context', '', 'new content'}, root .. '/blank.txt')
+local blank = worker('snapshot', {path=root, comparison_base=blank_base})
+local blank_patch = assert(Store.patch(root, blank_base, blank.target, 2))
+assert(vim.deep_equal(Store.parse_changes(blank_patch)['blank.txt'].added, {3}), 'blank context advances the new line')
+assert(worker('save', {repo=root, at=blank, form={gist='Change the third line',
+  chapters={{title='Change', calls={{name='New content', path='blank.txt', line=3}}}},
+  lines={{path='blank.txt', line=3, gist='New content'}}}}).saved)
+local blank_data = Store.read(root, blank.ref)
+local claim = vim.json.decode(blank_data['explain/blank.txt.json']).claims[1]
+assert(vim.json.decode(blank_data['anchors.json'])[claim.anchor].range[1] == 2, 'the saved anchor is line three')
+
+
+local old = Store.store(root, {'rev-parse', blank.ref}) or Store.write(root, blank.ref, {['old']='old'}, blank)
+local next_commit = Store.write(root, blank.ref .. '-candidate', {['winner']='first producer'}, blank)
+local commands = ('start\nupdate %s %s %s\nprepare\n'):format(blank.ref, next_commit, old)
+local transaction = vim.system({'sh', '-c',
+  [[ (printf '%s' "$1"; sleep 0.5; printf 'commit\n') | git --git-dir "$2" update-ref --stdin ]],
+  'dcp-test', commands, Store.dir(root)}, {text=true})
+local lock_path = Store.dir(root) .. '/' .. blank.ref .. '.lock'
+assert(vim.wait(5000, function() return vim.uv.fs_stat(lock_path) end))
+local contended
+Store.store = function(repo, args, opts)
+  if not contended and vim.tbl_contains(args, 'update-ref') then
+    assert(vim.uv.fs_stat(lock_path), 'the prepared transaction still holds the lock at the competing write')
+    contended = true
+  end
+  return store_git(repo, args, opts)
+end
+Store.write(root, blank.ref, {['loser']='second producer'}, blank)
+Store.store = store_git
+assert(contended and transaction:wait().code == 0)
+local both = Store.read(root, blank.ref)
+assert(both.winner and both.loser, 'retries after the prepared ref transaction publishes')
 print('OK DCP Story worker')

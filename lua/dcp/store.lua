@@ -132,7 +132,7 @@ function M.blob(repo, commit, path)
 end
 
 function M.patch(repo, base, head, context)
-  return M.git(repo, {'diff', '--no-color', '--no-ext-diff', '--no-textconv',
+  return M.git(repo, {'-c', 'diff.suppressBlankEmpty=false', 'diff', '--no-color', '--no-ext-diff', '--no-textconv',
     '--src-prefix=a/', '--dst-prefix=b/', '--output-indicator-new=+', '--output-indicator-old=-',
     '--output-indicator-context= ', '-U' .. (context or 0), '-M', base, head, '--'}, {raw = true})
 end
@@ -278,7 +278,7 @@ function M.write_refs(repo, refs, prepare, at)
       commands[#commands + 1] = ('update %s %s %s\n'):format(ref, commit, parent or string.rep('0', #commit))
     end
     local result
-    result, err = M.store(repo, {'update-ref', '--stdin'}, {stdin = table.concat(commands)})
+    result, err = M.store(repo, {'-c', 'core.filesRefLockTimeout=1000', 'update-ref', '--stdin'}, {stdin = table.concat(commands)})
     if result then return commits end
     local changed = false
     for _, ref in ipairs(refs) do

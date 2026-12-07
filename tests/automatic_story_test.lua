@@ -149,6 +149,20 @@ second:update(entry, false, function(story, message) empty = not story and not m
 assert(vim.wait(5000, function() return empty end))
 assert(reads == 0 and calls == 5, 'an already inspected empty diff stays quiet')
 Dcp.story = read_story
+second:cancel(root)
+assert(not Dcp.set_snapshot(entry, nil), 'closing the controller already clears its cached snapshot')
+
+git('restore', '--', 'value.lua')
+git('switch', '-qc', 'distinct-tree', base)
+vim.fn.writefile({'return 7777777'}, root .. '/value.lua')
+entry.branch, entry.files[1].xy = 'distinct-tree', ' M'
+local inherited
+restarted:update(entry, false, function(story, message, remaining)
+  if story or remaining then inherited = true end
+end)
+assert(vim.wait(5000, function() return inherited or calls > 5 end))
+assert(not inherited and calls == 6, 'a new branch does not inherit an unrelated Story or cooldown')
+restarted:cancel(root)
 print('OK automatic Story lifecycle')
 
 local Workspace = require('scm.workspace')
