@@ -16,6 +16,7 @@ local Facts = require('scm.facts')
 local M = {}
 local ns = vim.api.nvim_create_namespace('scm.lens')
 
+local auto_explanation
 local source -- function(entry, done): the Facts of a repository's branch
 -- What `n` and `N` do in a diff opened from a Story: go to the next or
 -- previous Step. Set by the workspace; false when there is no Story.
@@ -135,6 +136,11 @@ function M.update(win)
   if lens.row ~= row then lens.row, lens.level = row, 0 end
   local now, was = lens.now[row], lens.was[row]
   if lens.level == 0 then
+    local fact = now or was
+    local gist = auto_explanation and fact and fact.why and fact.why.gist
+    if gist then
+      vim.api.nvim_buf_set_extmark(buf, ns, row - 1, 0, {virt_lines = {{{'  ' .. gist, 'ScmRolloutText'}}}})
+    end
     local whisper = Facts.whisper(now, was)
     if whisper then
       table.insert(whisper, 1, {'   ', 'ScmWhisper'})
@@ -222,7 +228,7 @@ local function redraw(view)
   end
 end
 
-local GROUPS = {committed = true, staged = true, changes = true}
+local GROUPS = {committed = true, staged = true, changes = true, story = true}
 local function entry_of(view)
   local spec = view.spec
   if not GROUPS[spec.group] or not spec.base or not spec.repo then return nil end
@@ -287,8 +293,8 @@ end
 -- `opts` is the `facts` option: a function(entry, done) giving a branch's
 -- Facts, false for none, or nil for the DCP data in the repository. `find`
 -- gives a buffer's diff view.
-function M.setup(opts, find)
-  M.find = find
+function M.setup(opts, find, automatic)
+  M.find, auto_explanation = find, automatic
   if opts == false then source = nil
   elseif type(opts) == 'function' then source = opts
   else source = function(entry, done) require('scm.dcp').facts(entry, done) end end
