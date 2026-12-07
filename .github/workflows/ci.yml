@@ -62,6 +62,7 @@ jobs:
           nvim -l tests/review_test.lua
           nvim -l tests/story_test.lua
           nvim -l tests/story_panel_test.lua
+          nvim -l tests/automatic_story_test.lua
           nvim -l tests/dcp_test.lua
           nvim -l tests/dcp_producer_test.lua
           nvim -l tests/facts_test.lua

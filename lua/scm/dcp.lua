@@ -178,6 +178,10 @@ local function sides(repo, at, cb)
   tree_files(repo, 'HEAD', function(head)
     if at.view == 'staged' then
       index_files(repo, function(index) cb(index, head) end)
+    elseif at.view == 'story' then
+      working_files(repo, head, function(disk)
+        tree_files(repo, at.base, function(base) cb(disk, base) end)
+      end)
     elseif at.view == 'changes' then
       working_files(repo, head, function(disk)
         index_files(repo, function(index) cb(disk, index) end)
@@ -230,7 +234,11 @@ local function choose(store, at, cb)
     end
     local function some(item) return item and (item.data or item.trace) and item or nil end
     local found = {}
-    if at.view == 'committed' then
+    if at.exact then
+      local working = by_tree[at.tree]
+      if not at.working and committed.data then found[#found + 1] = committed end
+      if working and working.data then found[#found + 1] = working end
+    elseif at.view == 'committed' then
       found[1] = some(committed) or some(by_tree[at.tree]) or some(newest)
     else
       found[1] = some(newest)
@@ -405,41 +413,54 @@ function M.story(entry, done)
   if not repo or not base then finish(nil); return end
   locate(repo, base, 'committed', function(store, at)
     if not store then finish(nil); return end
+    if entry.snapshot then
+      local snap = entry.snapshot
+      at.head, at.tree, at.working, at.exact = snap.head, snap.snapshot_tree or at.tree, snap.tree ~= nil, true
+    end
     choose(store, at, function(found)
-      local source = found[1]
-      if not source or not source.data then finish(nil); return end
-      read_source(store, source, function(data)
-        local stories = {}
-        for file, text in pairs(data.files) do
-          if file:match('^story/') then stories[#stories + 1] = decode(text) end
-        end
-        local stored = pick(stories)
-        if not stored then finish(nil); return end
-        local anchors = decode(data.files['anchors.json']) or {}
-        local counts = decode(data.files['counts.json']) or {}
-        local untested, ran = {}, {}
-        for _, anchor in ipairs(type(counts.untested) == 'table' and counts.untested or {}) do untested[anchor] = true end
-        for anchor, total in pairs(type(counts.lines) == 'table' and counts.lines or {}) do
-          ran[anchor] = tonumber(type(total) == 'table' and total.total or total)
-        end
-        -- An anchor names a blob, not a path: HEAD's tree, and the files on
-        -- disk, say where each blob is.
-        tree_files(repo, 'HEAD', function(head)
-          working_files(repo, head, function(disk)
-            local paths = {}
-            for _, files in ipairs({disk, head}) do
-              for path, sha in pairs(files) do paths[sha] = paths[sha] or path end
-            end
-            local function place(id)
-              local anchor = anchors[id or '']
-              if type(anchor) ~= 'table' then return nil end
-              local range = type(anchor.range) == 'table' and anchor.range or {}
-              return paths[anchor.blob or ''], tonumber(range[1]) and range[1] + 1 or nil
-            end
-            finish(tell(stored, place, untested, ran))
+      local function read_story(index)
+        local source = found[index]
+        if not source or not source.data then finish(nil); return end
+        read_source(store, source, function(data)
+          local stories = {}
+          for file, text in pairs(data.files) do
+            if file:match('^story/') then stories[#stories + 1] = decode(text) end
+          end
+          local stored = pick(stories)
+          if not stored then read_story(index + 1); return end
+          local anchors = decode(data.files['anchors.json']) or {}
+          local counts = decode(data.files['counts.json']) or {}
+          local untested, ran = {}, {}
+          for _, anchor in ipairs(type(counts.untested) == 'table' and counts.untested or {}) do untested[anchor] = true end
+          for anchor, total in pairs(type(counts.lines) == 'table' and counts.lines or {}) do
+            ran[anchor] = tonumber(type(total) == 'table' and total.total or total)
+          end
+          -- An anchor names a blob, not a path: HEAD's tree, and the files on
+          -- disk, say where each blob is.
+          tree_files(repo, 'HEAD', function(head)
+            working_files(repo, head, function(disk)
+              local paths = {}
+              for _, files in ipairs({disk, head}) do
+                for path, sha in pairs(files) do paths[sha] = paths[sha] or path end
+              end
+              local function place(id)
+                local anchor = anchors[id or '']
+                if type(anchor) ~= 'table' then return nil end
+                local range = type(anchor.range) == 'table' and anchor.range or {}
+                return paths[anchor.blob or ''], tonumber(range[1]) and range[1] + 1 or nil
+              end
+              local story = tell(stored, place, untested, ran)
+              if at.working or (source.working and source.tree ~= at.tree) then
+                for _, chapter in ipairs(story.chapters) do
+                  for _, step in ipairs(chapter.steps) do step.working = true end
+                end
+              end
+              finish(story)
+            end)
           end)
         end)
-      end)
+      end
+      read_story(1)
     end)
   end)
 end

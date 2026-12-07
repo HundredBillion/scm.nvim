@@ -11,7 +11,7 @@ local Ui = require('scm.ui')
 local Process = require('scm.process')
 
 -- What each Change Group compares, as the header names it.
-local SOURCES = {changes='diff', staged='staged diff', committed='branch diff'}
+local SOURCES = {changes='diff', staged='staged diff', committed='branch diff', story='branch diff'}
 -- A file past this size is not compared: a note is shown in its place.
 local MAX_BYTES = 4 * 1024 * 1024
 -- What reading a side gives in place of text that is past that size.
@@ -338,6 +338,9 @@ end
 local function sides(spec)
   local before = spec.orig or spec.path
   if spec.group == 'staged' then return {git='HEAD:' .. before}, {git=':0:' .. spec.path} end
+  if spec.group == 'story' then
+    return {git=spec.base .. ':' .. before}, {file=spec.file}
+  end
   if spec.group == 'committed' then
     return spec.base and {git=spec.base .. ':' .. before} or {}, {git='HEAD:' .. spec.path}
   end
@@ -599,8 +602,12 @@ end
 -- `opts` are SCM's options; `opts.review` sets up the Review of a diff.
 function M.setup(opts)
   M.highlights()
-  Review.setup((opts or {}).review, function(buf) return views[buf] end)
-  Lens.setup((opts or {}).facts, function(buf) return views[buf] end)
+  local review = (opts or {}).review
+  if opts and opts.story_auto and type(review) == 'table' then
+    review = vim.tbl_extend('force', review, {auto=false})
+  end
+  Review.setup(review, function(buf) return views[buf] end)
+  Lens.setup((opts or {}).facts, function(buf) return views[buf] end, (opts or {}).story_controller ~= nil)
   local group = vim.api.nvim_create_augroup('ScmDiff', {clear=true})
   vim.api.nvim_create_autocmd('ColorScheme', {group=group, callback=function()
     M.highlights()

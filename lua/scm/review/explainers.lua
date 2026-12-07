@@ -278,8 +278,9 @@ function ASK.claude_code(service, prompt, opts, cb, job)
   -- tools inside the repository and reads no settings files; --safe-mode
   -- leaves out CLAUDE.md, skills, hooks, plugins and custom agents; there
   -- are no MCP servers, and the only tools are ones that read.
-  vim.list_extend(argv, {'-p', '--output-format', 'json', '--tools', 'Read,Grep,Glob', '--no-session-persistence',
+  vim.list_extend(argv, {'-p', '--output-format', 'json', '--tools', opts.max_tokens and '' or 'Read,Grep,Glob', '--no-session-persistence',
     '--restricted', '--safe-mode', '--setting-sources', 'user', '--strict-mcp-config'})
+  if opts.max_tokens then vim.list_extend(argv, {'--max-turns', '1'}) end
   if service.model then vim.list_extend(argv, {'--model', service.model}) end
   job.process = run(argv, prompt, {cwd=opts.cwd}, function(err, out)
     local reply = Files.decode(out)
@@ -294,13 +295,13 @@ function ASK.claude_code(service, prompt, opts, cb, job)
   end)
 end
 
-function ASK.anthropic(service, prompt, _, cb, job)
+function ASK.anthropic(service, prompt, opts, cb, job)
   key_of(service, function(key, why)
     if job.cancelled then return end
     if not key then cb(why or 'this service has no key'); return end
-    local body = {model=service.model or M.KINDS.anthropic.defaults.model, max_tokens=16000,
+    local body = {model=service.model or M.KINDS.anthropic.defaults.model, max_tokens=opts.max_tokens or 16000,
       -- A request the model declines is tried once more on another model.
-      fallbacks='default', messages={{role='user', content=prompt}}}
+      fallbacks=not opts.max_tokens and 'default' or nil, messages={{role='user', content=prompt}}}
     job.process = post((service.url or M.KINDS.anthropic.defaults.url):gsub('/+$', '') .. '/v1/messages',
       {'x-api-key: ' .. key, 'anthropic-version: 2026-10-21', 'anthropic-beta: server-side-fallback-2026-07-01'},
       body, function(err, reply)
@@ -315,7 +316,7 @@ function ASK.anthropic(service, prompt, _, cb, job)
   end)
 end
 
-function ASK.openai(service, prompt, _, cb, job)
+function ASK.openai(service, prompt, opts, cb, job)
   if not service.model then cb('this service needs a model'); return end
   key_of(service, function(key, why)
     if job.cancelled then return end
@@ -323,7 +324,7 @@ function ASK.openai(service, prompt, _, cb, job)
     if not key and why and service.key_cmd then cb(why); return end
     local headers = key and {'authorization: Bearer ' .. key} or {}
     job.process = post((service.url or M.KINDS.openai.defaults.url):gsub('/+$', '') .. '/chat/completions', headers,
-      {model=service.model, messages={{role='user', content=prompt}}}, function(err, reply)
+      {model=service.model, max_tokens=opts.max_tokens, messages={{role='user', content=prompt}}}, function(err, reply)
         if err then cb(err); return end
         local choice = type(reply.choices) == 'table' and reply.choices[1]
         local text = type(choice) == 'table' and type(choice.message) == 'table' and choice.message.content

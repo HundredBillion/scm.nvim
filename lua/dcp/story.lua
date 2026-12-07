@@ -119,8 +119,10 @@ end
 -- (opts: base, head, working: true for the working copy as it is on disk).
 -- Returns the ref and the story's id.
 function M.store(repo, form, opts)
-  opts = opts or {}
-  local at = Store.change(repo, opts)
+  return M.store_snapshot(repo, form, Store.change(repo, opts or {}))
+end
+
+function M.store_snapshot(repo, form, at)
   local head, base = at.target, at.base
   local changes = Store.changes(repo, base, head)
   local story, explained, spelled = M.build(form, {repo = repo, base = base, head = head, changes = changes})

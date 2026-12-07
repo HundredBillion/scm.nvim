@@ -132,6 +132,20 @@ quiet until asked:
 
 A value an Explainer guessed, not seen in a run, always says `predicted`.
 
+### Automatic Stories and explanations
+
+Set `story_auto = true` in SCM's setup options to open Source Control in
+Story view and generate a Story on first use. SCM sends a bounded diff to
+the configured Explainer. The Story and changed-line explanations are saved
+together in the local DCP store. The explanation appears below the line
+under the cursor when SCM has one for that line.
+
+After a saved edit, SCM marks the old Story out of date. Once the observed
+changes have been stable for an hour, SCM updates while Source Control is
+open or the next time you open it. Choose **Update Story & Explanations**
+in the Source Control menu to generate immediately. An existing Story for
+the exact snapshot is reused. Large diffs may get a partial Story.
+
 ### Writing DCP data
 
 `bin/dcp` stores DCP data for the branch you are on (run it with `nvim -l`,
@@ -348,6 +362,7 @@ than your colour scheme's own.
 | `native.colors` | VS Code dark | Overrides for native colour roles such as `background`, `foreground`, `button_background` and `count_background`. |
 | `native.icon_theme` | found automatically | A directory holding an unpacked VS Code file-icon theme, or `false` for plain icons. |
 | `review` | on | How a diff explains itself; see above. `false` turns it off. |
+| `story_auto` | `false` | Generate Stories and line explanations automatically with the configured Explainer. |
 | `story` | DCP data | Where a branch's Story comes from: `function(entry, done)` calling `done(story)` or `done(nil)`; `false` turns the Story off. |
 | `facts` | DCP data | Where a diff's Facts (what the tests saw at each line) come from: `function(entry, done)` calling `done({head = {[path] = {[line] = fact}}, base = ...})` or `done(nil)`; see `lua/scm/facts.lua`. `false` turns them off. |
 | `confirm` | Neovim's prompt | `function(message, choices)` returning true to proceed; replaces the discard and stage-all prompts. |

@@ -48,6 +48,7 @@ local function step(item, index, previous)
     name = name, depth = depth, kind = kind,
     path = type(item.path) == 'string' and item.path ~= '' and item.path or nil,
     line = count(item.line),
+    working = item.working == true,
     read = item.read == true,
     runs = count(item.runs),
     untested = count(item.untested),
@@ -73,8 +74,9 @@ function M.normalise(raw)
       end
     end
   end
-  if #chapters == 0 then return nil end
-  return {gist = text(raw.gist, M.GIST), pile = count(raw.pile) or 0, chapters = chapters}
+  local gist = text(raw.gist, M.GIST)
+  if #chapters == 0 and not gist then return nil end
+  return {gist = gist, pile = count(raw.pile) or 0, chapters = chapters}
 end
 
 -- The Chapter and Step with this id, if the Story has it.
