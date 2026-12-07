@@ -157,7 +157,8 @@ local committed = assert(wait(require('scm.dcp').facts), 'the commit reads the w
 assert(Facts.normalise(committed.head['lua/calc.lua'][5]).runs == 3, 'with its facts')
 local new_head = git('rev-parse', 'HEAD')
 local written = Store.promote(root, base)
-assert(#written == 2 and written[1] == ('refs/dcp/%s/%s'):format(new_head, base), vim.inspect(written))
+assert(#written == 2 and vim.tbl_contains(written, ('refs/dcp/%s/%s'):format(new_head, base))
+  and vim.tbl_contains(written, ('refs/dcp-trace/%s/%s'):format(new_head, base)), vim.inspect(written))
 assert(stored('for-each-ref', 'refs/dcp-wip/', 'refs/dcp-wip-trace/') == '', 'and the working copy\'s refs are gone')
 
 -- dcp push sends the Story and counts, and keeps values and output here.

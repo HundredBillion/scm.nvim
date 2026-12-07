@@ -49,6 +49,7 @@ local function step(item, index, previous)
     path = type(item.path) == 'string' and item.path ~= '' and item.path or nil,
     line = count(item.line),
     working = item.working == true,
+    staged = item.staged == true,
     read = item.read == true,
     runs = count(item.runs),
     untested = count(item.untested),

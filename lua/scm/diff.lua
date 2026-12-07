@@ -11,7 +11,7 @@ local Ui = require('scm.ui')
 local Process = require('scm.process')
 
 -- What each Change Group compares, as the header names it.
-local SOURCES = {changes='diff', staged='staged diff', committed='branch diff', story='branch diff'}
+local SOURCES = {changes='diff', staged='staged diff', committed='branch diff', story='branch diff', story_index='staged branch diff'}
 -- A file past this size is not compared: a note is shown in its place.
 local MAX_BYTES = 4 * 1024 * 1024
 -- What reading a side gives in place of text that is past that size.
@@ -338,6 +338,9 @@ end
 local function sides(spec)
   local before = spec.orig or spec.path
   if spec.group == 'staged' then return {git='HEAD:' .. before}, {git=':0:' .. spec.path} end
+  if spec.group == 'story_index' then
+    return {git=spec.base .. ':' .. before}, {git=':0:' .. spec.path}
+  end
   if spec.group == 'story' then
     return {git=spec.base .. ':' .. before}, {file=spec.file}
   end

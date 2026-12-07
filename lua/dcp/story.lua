@@ -122,37 +122,40 @@ function M.store(repo, form, opts)
   return M.store_snapshot(repo, form, Store.change(repo, opts or {}))
 end
 
-function M.store_snapshot(repo, form, at)
+function M.store_snapshot(repo, form, at, changes)
   local head, base = at.target, at.base
-  local changes = Store.changes(repo, base, head)
+  changes = changes or Store.changes(repo, base, head)
   local story, explained, spelled = M.build(form, {repo = repo, base = base, head = head, changes = changes})
   local ref = at.ref
-  local stored = Store.read(repo, ref, function(path) return path == 'anchors.json' or path:match('^explain/') end)
-  local files = {
-    ['story/' .. story.id .. '.json'] = Store.encode(story),
-    ['anchors.json'] = Store.merge_anchors(stored['anchors.json'], spelled),
-    ['manifest.json'] = Store.manifest(vim.tbl_extend('force', at, {files = Store.files(repo, at, changes)}),
-      M.PRODUCER),
-  }
-  for path, claims in pairs(explained) do
-    local name = 'explain/' .. path .. '.json'
-    -- What this producer said before about a line is replaced; what others
-    -- said is kept.
-    local ok, old = pcall(vim.json.decode, stored[name] or '{}')
-    local by_id, told = {}, {}
-    for _, claim in ipairs(claims) do told[claim.anchor] = true end
-    for _, claim in ipairs(ok and type(old) == 'table' and old.claims or {}) do
-      local mine = type(claim.provenance) == 'table' and type(claim.provenance.producer) == 'table'
-        and claim.provenance.producer.name == M.PRODUCER.name
-      if not (mine and told[claim.anchor]) then by_id[claim.id] = claim end
+  local snapshot = vim.tbl_extend('force', at, {files = Store.files(repo, at, changes)})
+  Store.write(repo, ref, function(parent)
+    local stored = Store.read(repo, parent, function(path)
+      return path == 'anchors.json' or path == 'manifest.json' or path:match('^explain/')
+    end)
+    local files = {
+      ['story/' .. story.id .. '.json'] = Store.encode(story),
+      ['anchors.json'] = Store.merge_anchors(stored['anchors.json'], spelled),
+      ['manifest.json'] = Store.manifest(snapshot, M.PRODUCER, stored['manifest.json']),
+    }
+    for path, claims in pairs(explained) do
+      local name = 'explain/' .. path .. '.json'
+      -- Replace this producer's explanations on every line it explains again.
+      local ok, old = pcall(vim.json.decode, stored[name] or '{}')
+      local by_id, told = {}, {}
+      for _, claim in ipairs(claims) do told[claim.anchor] = true end
+      for _, claim in ipairs(ok and type(old) == 'table' and old.claims or {}) do
+        local mine = type(claim.provenance) == 'table' and type(claim.provenance.producer) == 'table'
+          and claim.provenance.producer.name == M.PRODUCER.name
+        if not (mine and told[claim.anchor]) then by_id[claim.id] = claim end
+      end
+      for _, claim in ipairs(claims) do by_id[claim.id] = claim end
+      local ids = vim.tbl_keys(by_id)
+      table.sort(ids)
+      files[name] = Store.encode({path = path, claims = vim.tbl_map(function(id) return by_id[id] end, ids)})
     end
-    for _, claim in ipairs(claims) do by_id[claim.id] = claim end
-    local ids = vim.tbl_keys(by_id)
-    table.sort(ids)
-    files[name] = Store.encode({path = path, claims = vim.tbl_map(function(id) return by_id[id] end, ids)})
-  end
-  Store.write(repo, ref, files, at)
-  if at.tree then Store.prune(repo, base) end
+    return files
+  end, at)
+  if at.tree then Store.prune(repo, base, at.tree) end
   return ref, story.id
 end
 

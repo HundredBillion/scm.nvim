@@ -1,7 +1,7 @@
 local M = {}
 local core, model, scope = require('scm.core'), require('scm.model'), require('scm.scope')
 local active, options
-local ask_stories, update_stories
+local ask_stories, update_stories, refresh
 local function ui_snapshot(state)
   local ui = state.ui
   return {mode=ui.mode, folded=ui.folded, cursor=ui.cursor,
@@ -26,15 +26,17 @@ local function render(state, keep_index)
   state.view:render(rows, state.selected, ui_snapshot(state))
 end
 local policy = require('scm.refresh')
-local function refresh(state, request)
+function refresh(state, request)
   if active ~= state then return end
   policy.request(state, request, {
     start = function(pending, done, progress) core.refresh(state.root, options, done, pending, progress, progress) end,
     deliver = function(entries, err)
       if not err then state.entries = entries end
       state.error = err
-      if options.story_auto then update_stories(state)
-      elseif state.ui.mode == 'story' then ask_stories(state) end
+      if not err then
+        if options.story_auto then update_stories(state)
+        elseif state.ui.mode == 'story' then ask_stories(state) end
+      end
       render(state)
       -- What a diff on screen compares may be what just changed.
       require('scm.diff').reload()
@@ -51,11 +53,24 @@ function M.focus(side)
   if not active or active.tab ~= vim.api.nvim_get_current_tabpage() then return false end
   return active.view and active.view.focus and active.view:focus() or false
 end
+local function clear_story_requests(state)
+  for path in pairs(state.story_requests) do
+    options.story_controller:cancel(path)
+  end
+  state.story_requests, state.story_deadlines, state.story_entries = {}, {}, {}
+  if state.story_timer then
+    state.story_timer:stop()
+    state.story_timer:close()
+    state.story_timer = nil
+  end
+end
+
 function M.close()
   local old = active
   active = nil
-  if old and old.story_timer then old.story_timer:stop(); old.story_timer:close() end
-  if old and old.view then old.view:close() end
+  if not old then return end
+  clear_story_requests(old)
+  if old.view then old.view:close() end
 end
 local function editor(state)
   local function valid(win)
@@ -315,48 +330,62 @@ end
 -- Ask the Story source for each repository's Story, once per repository and
 -- commit. Each one is listed as it arrives.
 function ask_stories(state)
-  if not options.story then return end
+  if not options.story or state.ui.automatic_story then return end
   for _, entry in ipairs(state.entries) do
     local key = entry.path .. '@' .. tostring(entry.head or '')
     if not state.asked[key] then
       state.asked[key] = true
       options.story(entry, vim.schedule_wrap(function(raw)
-        if active ~= state then return end
+        if active ~= state or state.ui.automatic_story then return end
         state.ui.stories[entry.path] = require('scm.story').normalise(raw)
         render(state, true)
       end))
     end
   end
 end
+local function arm_story_timer(state)
+  if state.story_timer then state.story_timer:stop() end
+  local deadline
+  for _, time in pairs(state.story_deadlines) do deadline = math.min(deadline or time, time) end
+  if not deadline then return end
+  state.story_timer = state.story_timer or vim.uv.new_timer()
+  state.story_timer:start(math.max(1, deadline - vim.uv.now()), 0, vim.schedule_wrap(function()
+    if active ~= state then return end
+    local paths, now = {}, vim.uv.now()
+    for path, time in pairs(state.story_deadlines) do
+      if time <= now then
+        state.story_deadlines[path], state.story_entries[path] = nil, nil
+        paths[path] = true
+      end
+    end
+    arm_story_timer(state)
+    if next(paths) then refresh(state, {cached=true, paths=paths}) end
+  end))
+end
+
 function update_stories(state, manual, selected)
   if not options.story_controller then return end
+  local current = {}
+  for _, entry in ipairs(state.entries) do current[entry.path] = true end
+  for path in pairs(state.story_requests) do
+    if not current[path] then
+      options.story_controller:cancel(path)
+      state.story_requests[path], state.story_deadlines[path], state.story_entries[path] = nil, nil, nil
+      state.ui.stories[path], state.ui.story_status[path] = nil, nil
+    end
+  end
+  arm_story_timer(state)
   for _, entry in ipairs(state.entries) do
-    if not selected or selected.path == entry.path then
+    local path = entry.path
+    if (not selected or selected.path == path) and (manual or state.story_entries[path] ~= entry) then
       local request = {}
-      state.story_requests[entry.path] = request
+      state.story_entries[path], state.story_requests[path] = entry, request
       options.story_controller:update(entry, manual, function(raw, message, remaining, saved)
-        if active ~= state or state.story_requests[entry.path] ~= request then return end
-        local current = false
-        for _, candidate in ipairs(state.entries) do
-          if candidate.path == entry.path then current = true; break end
-        end
-        if not current then return end
-        state.ui.stories[entry.path] = require('scm.story').normalise(raw)
-        state.ui.story_status[entry.path] = message
-        if remaining and options.story_auto then
-          state.story_deadlines[entry.path] = vim.uv.now() + remaining * 1000
-        else
-          state.story_deadlines[entry.path] = nil
-        end
-        local deadline
-        for _, time in pairs(state.story_deadlines) do deadline = math.min(deadline or time, time) end
-        if state.story_timer then state.story_timer:stop() end
-        if deadline then
-          state.story_timer = state.story_timer or vim.uv.new_timer()
-          state.story_timer:start(math.max(1, deadline - vim.uv.now()), 0, vim.schedule_wrap(function()
-            if active == state then refresh(state) end
-          end))
-        end
+        if active ~= state or state.story_requests[path] ~= request then return end
+        state.ui.stories[path] = require('scm.story').normalise(raw)
+        state.ui.story_status[path] = message
+        state.story_deadlines[path] = remaining and options.story_auto and (vim.uv.now() + remaining * 1000) or nil
+        arm_story_timer(state)
         render(state, true)
         if saved then require('scm.diff').reload() end
       end)
@@ -372,7 +401,7 @@ local function read_step(state, row)
   if not step.path then return end
   editor(state)
   local win = vim.api.nvim_get_current_win()
-  require('scm.diff').open({repo=entry.path, path=step.path, file=entry.path .. '/' .. step.path, group=step.working and 'story' or 'committed',
+  require('scm.diff').open({repo=entry.path, path=step.path, file=entry.path .. '/' .. step.path, group=step.staged and 'story_index' or (step.working and 'story' or 'committed'),
     base=entry.comparison_base}, function() require('scm.diff').show_line(win, step.line) end)
 end
 -- From a diff opened from a Story: move to the next (1) or previous (-1)
@@ -519,7 +548,7 @@ function M.toggle()
   -- Start from what Core last saw for this root so the rows show before git answers.
   local state = {root=root, tab=vim.api.nvim_get_current_tabpage(), editor=vim.api.nvim_get_current_win(),
     entries=core.cached(root) or {}, selected=1,
-    asked={}, story_deadlines={}, story_requests={},
+    asked={}, story_deadlines={}, story_requests={}, story_entries={},
     ui={mode=options.story_auto and 'story' or (options.view == 'tree' and 'tree' or 'list'),
       automatic_story=options.story_auto, story_status={}, collapsed={}, messages={}, folded=false,
       limit=options.group_limit, layers=options.layers, stories={}, reading={}}}
@@ -546,7 +575,12 @@ function M.toggle()
       vim.notify('SCM Sprite unavailable: ' .. tostring(err.message or err.kind or err), vim.log.levels.WARN)
     end
     ready(require('scm.views.terminal').open(options, on_action,
-      function() if active == state then active=nil end end))
+      function()
+        if active == state then
+          active = nil
+          clear_story_requests(state)
+        end
+      end))
   end
   if options.renderer == 'terminal' then terminal()
   else
@@ -608,8 +642,9 @@ function M.setup(opts)
     local root = scope.current(state.editor)
     if not root or root == state.root then return end
     policy.reset(state)
-    if state.story_timer then state.story_timer:stop() end
-    state.story_deadlines, state.story_requests = {}, {}
+    clear_story_requests(state)
+    state.ui.stories, state.ui.story_status = {}, {}
+    state.asked = {}
     state.root, state.entries, state.error, state.selected = root, core.cached(root) or {}, nil, 1
     render(state)
     refresh(state, {cached=true, reuse_history=true})
