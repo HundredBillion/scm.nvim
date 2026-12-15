@@ -69,6 +69,7 @@ jobs:
           nvim -l tests/dcp_story_worker_test.lua
           nvim -l tests/facts_test.lua
           nvim -l tests/lens_test.lua
+          nvim -l tests/leader_toggle_test.lua
           nvim -l tests/frame_reuse_test.lua
           nvim -l tests/first_frame_test.lua
 
