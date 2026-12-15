@@ -267,10 +267,14 @@ function M.keys(buf)
   local function key(lhs, run, fallback)
     vim.keymap.set('n', lhs, function()
       if run() or not fallback then return end
+      if lhs == '<Space>' then
+        vim.api.nvim_feedkeys(fallback, 'ni', false)
+        return
+      end
       -- `n` with no search to repeat says so, as it does anywhere else.
       local ok, err = pcall(vim.cmd.normal, {fallback, bang = true})
       if not ok then vim.notify((tostring(err):gsub('^.-(E%d+:)', '%1')), vim.log.levels.ERROR) end
-    end, {buffer = buf, nowait = true})
+    end, {buffer = buf, nowait = lhs ~= '<Space>'})
   end
   key('<Space>', function() return M.unfold() end, ' ')
   key('<Esc>', function() return M.fold() end)

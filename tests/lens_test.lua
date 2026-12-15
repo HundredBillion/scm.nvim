@@ -91,6 +91,8 @@ local function press(key)
   assert(type(mapping.callback) == 'function', 'mapping exists: ' .. key)
   mapping.callback()
 end
+assert(vim.fn.maparg('<Space>', 'n', false, true).nowait == 0,
+  'Space waits for longer mappings when it is also the leader key')
 -- Space peeks: before and after.
 press('<Space>')
 local peek = marks()
