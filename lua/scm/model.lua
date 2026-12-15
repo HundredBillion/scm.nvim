@@ -304,18 +304,19 @@ function M.rows(entries, ui)
         add({ id = M.input_id(e.path), kind = "input", depth = base, entry = e, label = messages[e.path] or "" })
         add({ id = M.button_id(e.path), kind = "button", depth = base, entry = e, label = "Commit" })
       end
+      local story = mode == "story" and (ui.stories or {})[e.path]
+      local function add_story_rows()
+        for _, row in ipairs(Story.rows(story, (ui.reading or {})[e.path] or {}, {depth=base + 1, path=e.path})) do
+          row.entry = e
+          add(row)
+        end
+      end
       if mode == "story" and ui.automatic_story then
-        local story = (ui.stories or {})[e.path]
         local status = (ui.story_status or {})[e.path]
         if story or status then
           add({id="story:" .. e.path, kind="note", depth=base, entry=e, label=status and ("Story · " .. status) or "Story"})
         end
-        if story then
-          for _, row in ipairs(Story.rows(story, (ui.reading or {})[e.path] or {}, {depth=base + 1, path=e.path})) do
-            row.entry = e
-            add(row)
-          end
-        end
+        if story then add_story_rows() end
       end
       for _, group in ipairs(M.GROUPS) do
         local total = counts[group.key]
@@ -338,15 +339,11 @@ function M.rows(entries, ui)
               members[i] = { path = f.path, fentry = f, badge = badge, gone = gone }
             end
           end
-          local story = not ui.automatic_story and mode == "story" and group.key == "committed" and (ui.stories or {})[e.path]
-          if group_open and story then
-            local reading = (ui.reading or {})[e.path] or {}
-            for _, row in ipairs(Story.rows(story, reading, { depth = base + 1, path = e.path })) do
-              row.entry = e
-              add(row)
-            end
+          local legacy_story = not ui.automatic_story and mode == "story" and group.key == "committed"
+          if group_open and legacy_story and story then
+            add_story_rows()
             hidden = 0
-          elseif group_open and not ui.automatic_story and mode == "story" and group.key == "committed" then
+          elseif group_open and legacy_story then
             -- No Story yet: say so, and list the files as usual.
             add({ id = "nostory:" .. e.path, kind = "note", depth = base + 1, entry = e,
               label = "No Story for this branch yet" })

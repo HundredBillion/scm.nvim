@@ -178,6 +178,10 @@ local function sides(repo, at, cb)
   tree_files(repo, 'HEAD', function(head)
     if at.view == 'staged' then
       index_files(repo, function(index) cb(index, head) end)
+    elseif at.view == 'story_index' then
+      index_files(repo, function(index)
+        tree_files(repo, at.base, function(base) cb(index, base) end)
+      end)
     elseif at.view == 'story' then
       working_files(repo, head, function(disk)
         tree_files(repo, at.base, function(base) cb(disk, base) end)
@@ -204,47 +208,85 @@ local function locate(repo, base, view, cb)
   end)
 end
 
--- Which data to read, best first: {{data = commit, trace = commit,
--- working = true for a working copy's}...}. A view of commits reads HEAD's
--- data, or else that of the working copy HEAD was committed from (the same
--- tree), or else the newest working copy's stored over HEAD. A view of the
--- working copy reads the newest working copy's, then HEAD's for what that
--- leaves out (a staged or committed side the working copy's data does not
--- cover).
+local snapshots = {}
+function M.set_snapshot(entry, snapshot)
+  local previous = snapshots[entry.path]
+  snapshots[entry.path] = snapshot
+  if not previous or not snapshot then return previous ~= snapshot end
+  return previous.head ~= snapshot.head or previous.base ~= snapshot.base
+    or previous.snapshot_tree ~= snapshot.snapshot_tree or previous.index ~= snapshot.index
+end
+
 local FORMAT = '%(refname) %(objectname) %(trailers:key=Dcp-Head,valueonly,separator=)'
-local function choose(store, at, cb)
-  local exact = {('refs/dcp/%s/%s'):format(at.head, at.base), ('refs/dcp-trace/%s/%s'):format(at.head, at.base)}
-  store_git(store, {'for-each-ref', '--sort=-committerdate', '--format=' .. FORMAT, exact[1], exact[2], 'refs/dcp-wip/',
-    'refs/dcp-wip-trace/'}, nil, function(listing)
-    local committed, by_tree, newest = {}, {}, nil
+  .. ' %(trailers:key=Dcp-Target-Tree,valueonly,separator=)'
+local function choose(repo, store, at, cb)
+  store_git(store, {'for-each-ref', '--sort=-committerdate', '--format=' .. FORMAT,
+    'refs/dcp/', 'refs/dcp-trace/', 'refs/dcp-wip/', 'refs/dcp-wip-trace/'}, nil, function(listing)
+    local committed, by_tree, newest, history = {}, {}, nil, {}
     for line in (listing or ''):gmatch('[^\n]+') do
-      local ref, sha, head = line:match('^(%S+) (%x+) ?(%x*)')
-      if ref == exact[1] then committed.data = sha
-      elseif ref == exact[2] then committed.trace = sha
-      elseif ref then
-        local trace, tree, base = ref:match('^refs/dcp%-wip(%-?%a*)/(%x+)/(%x+)$')
-        if tree and base == at.base then
-          local item = by_tree[tree] or {working = true, tree = tree}
-          by_tree[tree] = item
-          if trace == '' then item.data = sha else item.trace = sha end
-          -- Newest first.
-          if head == at.head and not newest then newest = item end
+      local ref, sha, origin, target_tree = line:match('^(%S+) (%x+) (%x*) ?(%x*)')
+      local kind, target, base
+      if ref then kind, target, base = ref:match('^refs/(dcp[%a%-]*)/(%x+)/(%x+)$') end
+      if base == at.base then
+        if kind == 'dcp-wip' or kind == 'dcp-wip-trace' then
+          local item = by_tree[target] or {working=true, tree=target}
+          by_tree[target] = item
+          item[kind == 'dcp-wip' and 'data' or 'trace'] = sha
+          if origin == at.head and not newest then newest = item end
+        elseif kind == 'dcp' or kind == 'dcp-trace' then
+          local item = committed[target]
+          if not item then
+            item = {head=target}
+            committed[target] = item
+            if target ~= at.head then history[#history + 1] = item end
+          end
+          item[kind == 'dcp' and 'data' or 'trace'] = sha
+          if target_tree ~= '' then item.tree = target_tree end
         end
       end
     end
-    local function some(item) return item and (item.data or item.trace) and item or nil end
-    local found = {}
-    if at.exact then
-      local working = by_tree[at.tree]
-      if not at.working and committed.data then found[#found + 1] = committed end
-      if working and working.data then found[#found + 1] = working end
-    elseif at.view == 'committed' then
-      found[1] = some(committed) or some(by_tree[at.tree]) or some(newest)
-    else
-      found[1] = some(newest)
-      found[#found + 1] = some(committed)
+
+    local found, seen = {}, {}
+    local function add(item)
+      if item and not seen[item] then
+        seen[item] = true
+        found[#found + 1] = item
+      end
     end
-    cb(found)
+    local working = at.tree and by_tree[at.tree]
+    local current = committed[at.head]
+    if at.working or (not at.exact and at.view ~= 'committed') then add(working) end
+    if not at.exact and at.view ~= 'committed' and not working then add(newest) end
+    if not at.exact or not at.working then add(current) end
+    if not at.working and (at.exact or at.view == 'committed') then add(working) end
+
+    local function finish()
+      if not at.exact and (#found == 0 or (at.view ~= 'committed' and not working)) then add(newest) end
+      cb(found)
+    end
+    if not at.tree or #history == 0 then finish(); return end
+    local revisions, unresolved = {}, {}
+    for _, item in ipairs(history) do
+      if not item.tree then
+        unresolved[#unresolved + 1] = item
+        revisions[#revisions + 1] = item.head .. '^{tree}'
+      end
+    end
+    local function add_history()
+      for _, item in ipairs(history) do
+        if item.tree == at.tree then add(item) end
+      end
+      finish()
+    end
+    if #revisions == 0 then add_history(); return end
+    git(repo, {'cat-file', '--batch-check=%(objectname)'}, table.concat(revisions, '\n') .. '\n', function(out)
+      local index = 0
+      for tree in (out or ''):gmatch('[^\n]+') do
+        index = index + 1
+        unresolved[index].tree = tree
+      end
+      add_history()
+    end)
   end)
 end
 
@@ -374,30 +416,29 @@ local WANTED = {['anchors.json'] = true, ['counts.json'] = true, ['divergence.js
 local function read_source(store, source, cb)
   local key = store .. ' ' .. (source.data or '') .. ' ' .. (source.trace or '')
   if read[key] then cb(read[key]); return end
-  local names, waiting = {}, 0
+  local commits = {}
+  if source.data then commits[#commits + 1] = source.data end
+  if source.trace then commits[#commits + 1] = source.trace end
+  local names, waiting = {}, #commits
   local function listed()
     waiting = waiting - 1
     if waiting > 0 then return end
-    objects(store, vim.tbl_keys(names), function(found)
+    local objects_to_read = {}
+    for _, object in pairs(names) do objects_to_read[object] = true end
+    objects(store, vim.tbl_keys(objects_to_read), function(found)
       local files = {}
-      for object, file in pairs(names) do files[file] = found[object] end
+      for file, object in pairs(names) do files[file] = found[object] end
       read[key] = {facts = gather(files), files = files}
       cb(read[key])
     end)
   end
-  local commits = {}
-  if source.data then commits[#commits + 1] = source.data end
-  if source.trace then commits[#commits + 1] = source.trace end
   for _, commit in ipairs(commits) do
-    waiting = waiting + 1
-    store_git(store, {'ls-tree', '-r', '--name-only', commit}, nil, function(tree)
-      for file in (tree or ''):gmatch('[^\n]+') do
-        if WANTED[file] or file:match('^runs/') or file:match('^explain/') or file:match('^trace/')
-          or file:match('^output/') or file:match('^story/') then
-          -- The data ref's manifest, not the trace ref's.
-          if not (file == 'manifest.json' and commit ~= (source.data or source.trace)) then
-            names[commit .. ':' .. file] = file
-          end
+    store_git(store, {'ls-tree', '-rz', commit}, nil, function(tree)
+      for item in (tree or ''):gmatch('[^%z]+') do
+        local object, file = item:match('^%d+ blob (%x+)\t(.+)$')
+        if file and (WANTED[file] or file:match('^runs/') or file:match('^explain/') or file:match('^trace/')
+          or file:match('^output/') or file:match('^story/')) then
+          if commit == source.data or not names[file] then names[file] = object end
         end
       end
       listed()
@@ -415,12 +456,14 @@ function M.story(entry, done)
     if not store then finish(nil); return end
     if entry.snapshot then
       local snap = entry.snapshot
-      at.head, at.tree, at.working, at.exact = snap.head, snap.snapshot_tree or at.tree, snap.tree ~= nil, true
+      at.head, at.tree, at.working = snap.head, snap.snapshot_tree or at.tree, snap.tree ~= nil
+      at.exact, at.index = true, snap.index
     end
-    choose(store, at, function(found)
+    choose(repo, store, at, function(found)
       local function read_story(index)
         local source = found[index]
-        if not source or not source.data then finish(nil); return end
+        if not source then finish(nil); return end
+        if not source.data then read_story(index + 1); return end
         read_source(store, source, function(data)
           local stories = {}
           for file, text in pairs(data.files) do
@@ -437,8 +480,11 @@ function M.story(entry, done)
           end
           -- An anchor names a blob, not a path: HEAD's tree, and the files on
           -- disk, say where each blob is.
+          local manifest = decode(data.files['manifest.json']) or {}
+          local copy = type(manifest.workingCopy) == 'table' and manifest.workingCopy or {}
+          local staged = at.index == true or (not at.exact and copy.index == true)
           tree_files(repo, 'HEAD', function(head)
-            working_files(repo, head, function(disk)
+            local function place_story(disk)
               local paths = {}
               for _, files in ipairs({disk, head}) do
                 for path, sha in pairs(files) do paths[sha] = paths[sha] or path end
@@ -452,17 +498,26 @@ function M.story(entry, done)
               local story = tell(stored, place, untested, ran)
               if at.working or (source.working and source.tree ~= at.tree) then
                 for _, chapter in ipairs(story.chapters) do
-                  for _, step in ipairs(chapter.steps) do step.working = true end
+                  for _, step in ipairs(chapter.steps) do
+                    step.working, step.staged = true, staged
+                  end
                 end
               end
               finish(story)
-            end)
+            end
+            if staged then index_files(repo, place_story)
+            else working_files(repo, head, place_story) end
           end)
         end)
       end
       read_story(1)
     end)
   end)
+end
+
+local function observed(fact)
+  return fact.runs ~= nil or fact.untested or fact.differs or fact.divergence
+    or #fact.executions > 0 or #fact.output > 0
 end
 
 -- Read the Facts of every line of a Repo Entry's branch and give them to
@@ -480,7 +535,16 @@ function M.facts(entry, done)
   if not repo or not base then finish(nil); return end
   locate(repo, base, entry.view or 'committed', function(store, at)
     if not store then finish(nil); return end
-    choose(store, at, function(found)
+    local snap = entry.snapshot or snapshots[repo]
+    if at.view ~= 'committed' then
+      -- A cached panel snapshot applies only to the same HEAD and comparison.
+      at.tree = nil
+      if snap and snap.head == at.head and snap.base == base and (not snap.index
+        or at.view == 'staged' or at.view == 'story_index') then
+        at.tree = snap.snapshot_tree
+      end
+    end
+    choose(repo, store, at, function(found)
       if #found == 0 then finish(nil); return end
       local data, waiting = {}, #found
       for i, source in ipairs(found) do
@@ -489,11 +553,22 @@ function M.facts(entry, done)
           waiting = waiting - 1
           if waiting > 0 then return end
           sides(repo, at, function(right, left)
-            -- A line's Facts are those of the first data that has its blob.
             local function lines(blob)
+              local merged
               for _, item in ipairs(data) do
-                if item.facts[blob] then return item.facts[blob] end
+                for line, fact in pairs(item.facts[blob] or {}) do
+                  merged = merged or {}
+                  local primary = merged[line]
+                  if not primary then
+                    merged[line] = fact
+                  elseif not observed(primary) and observed(fact) then
+                    merged[line] = vim.tbl_extend('force', fact, {why=primary.why or fact.why})
+                  elseif not primary.why and fact.why then
+                    merged[line] = vim.tbl_extend('keep', primary, {why=fact.why})
+                  end
+                end
               end
+              return merged
             end
             local facts = {head = {}, base = {}, stale = {}}
             for path, blob in pairs(right) do facts.head[path] = lines(blob) end
@@ -501,7 +576,7 @@ function M.facts(entry, done)
             local manifest = found[1].working and decode(data[1].files['manifest.json']) or {}
             local copy = type(manifest.workingCopy) == 'table' and manifest.workingCopy or {}
             for path, blob in pairs(type(copy.files) == 'table' and copy.files or {}) do
-              if right[path] ~= blob then facts.stale[path] = true end
+              if (right[path] or '') ~= blob then facts.stale[path] = true end
             end
             finish(facts)
           end)

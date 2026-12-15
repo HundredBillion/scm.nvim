@@ -228,7 +228,7 @@ local function redraw(view)
   end
 end
 
-local GROUPS = {committed = true, staged = true, changes = true, story = true}
+local GROUPS = {committed = true, staged = true, changes = true, story = true, story_index = true}
 local function entry_of(view)
   local spec = view.spec
   if not GROUPS[spec.group] or not spec.base or not spec.repo then return nil end
