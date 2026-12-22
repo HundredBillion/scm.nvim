@@ -87,14 +87,14 @@ ack()
 assert(events[2] == 'rows:' .. sprite_view.FIRST_ROWS, 'the first screen of rows is sent on its own, got ' .. vim.inspect(events))
 assert(not vim.tbl_contains(events, 'git'), 'git is not asked anything before the first screen is acknowledged')
 ack()
--- Rows: commit box, button, the Changes group, then every file.
-assert(vim.wait(5000, function() ack(); return vim.tbl_contains(events, 'rows:' .. (total + 3)) end, 10),
+-- Rows: commit box, button, the Changes group, layer, then every file.
+assert(vim.wait(5000, function() ack(); return vim.tbl_contains(events, 'rows:' .. (total + 4)) end, 10),
   'the whole list follows, got ' .. vim.inspect(events))
 assert(vim.wait(5000, function() return vim.tbl_contains(events, 'git') end, 10), 'and then git is asked again')
 local first_git, whole
 for i, event in ipairs(events) do
   if event == 'git' and not first_git then first_git = i end
-  if event == 'rows:' .. (total + 3) and not whole then whole = i end
+  if event == 'rows:' .. (total + 4) and not whole then whole = i end
 end
 assert(first_git > 2, 'the rescan starts after the first screen, at event ' .. first_git)
 scm.toggle()
@@ -147,6 +147,6 @@ vim.cmd.cd(small)
 events = {}
 scm.setup({renderer='auto', warm=false})
 scm.toggle()
-assert(vim.wait(5000, function() ack(); return vim.tbl_contains(events, 'rows:4') end, 10), 'a short list is sent whole')
+assert(vim.wait(5000, function() ack(); return vim.tbl_contains(events, 'rows:5') end, 10), 'a short list is sent whole')
 scm.toggle()
 print('OK first frame: the first screen is sent before the rest and before git')

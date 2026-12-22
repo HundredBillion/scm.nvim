@@ -48,6 +48,19 @@ local function control(assets, name, color, dx)
   return assets[id] and id or nil
 end
 
+-- One small SVG per layer, shared by all repositories in the dock.
+local layer_paths = {
+  'M2 3h12v8H2zM8 11v3M5 14h6',
+  'M2 5h12l-3-3M14 11H2l3 3',
+  'M5 4L1 8l4 4M11 4l4 4-4 4M9 2L7 14',
+  'M8 1l7 7-7 7-7-7zM6 8h4',
+  'M2 3h12v10H2zM2 7h12M6 7v6',
+  'M6 2H4v4L2 8l2 2v4h2M10 2h2v4l2 2-2 2v4h-2',
+  'M2 4a6 2 0 1 0 12 0a6 2 0 1 0-12 0v8a6 2 0 0 0 12 0V4M2 8a6 2 0 0 0 12 0',
+  'M3 3h10v10H3zM6 1v2M10 1v2M6 13v2M10 13v2M6 6h4v4H6z',
+  'M3 4h10M3 8h10M3 12h7',
+}
+
 local function blank(assets)
   assets['scm-blank'] = BLANK_ICON
   return 'scm-blank'
@@ -67,6 +80,14 @@ end
 
 local function description(opts, ui, assets)
   local palette = colors(opts)
+  if ui.mode == 'flow' then
+    palette = vim.tbl_extend('force', palette, {
+      background='#151827', foreground='#e7ecfb', hover='#222839', selected='#204448',
+      inactive_selected='#243540', focus='#5de6c0', border='#2b3042', guide='#79baff',
+      input_background='#10131e', input_foreground='#e7ecfb', input_border='#343b50',
+      button_background='#147969', button_hover='#188775', count_background='#374660',
+    }, (opts.native or {}).colors or {})
+  end
   local fg = palette.foreground
   local function action(id, icon) return {id=id, icon=control(assets, icon, fg)} end
   return {version=1, root={kind='virtual_list', border_side='right',
@@ -77,7 +98,7 @@ local function description(opts, ui, assets)
     control_radius=4, control_padding=6,
     heading={text='Source Control', height=35, font_size=13, left_padding=8},
     -- VS Code draws this chevron 2 pixels left of the row chevrons below it.
-    section={text='Changes', height=ROW_HEIGHT, font_size=13, font_weight='bold', left_padding=8, icon_gap=0,
+    section={text=ui.mode == 'flow' and 'Changes · Flow' or 'Changes', height=ROW_HEIGHT, font_size=13, font_weight='bold', left_padding=8, icon_gap=0,
       icon=control(assets, ui.folded and 'chevron-right' or 'chevron-down', fg, -2),
       action='fold', actions={
         action('view', ui.mode == 'tree' and 'list-flat' or 'list-tree'),
@@ -135,6 +156,16 @@ function M.rows(opts, rows, ui, assets)
         file_icon(item, row.label, 'dir', row.expanded)
       end
       ancestors[depth + 1] = row.id
+    elseif kind == 'layer' then
+      local color = require('scm.sidebar_flow').colors[row.tone]
+      item.leading = control(assets, row.expanded and 'chevron-down' or 'chevron-right', color)
+      item.icon = 'scm-layer-' .. row.tone
+      assets[item.icon] = ('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16">' ..
+        '<path d="%s" fill="none" stroke="%s" stroke-width="1.5" stroke-linejoin="round"/></svg>')
+        :format(layer_paths[row.tone], color)
+      item.bold, item.height = true, 29
+      item.badge = {text=row.count, color=color}
+      ancestors[depth+1] = row.id
     elseif kind == 'chapter' then
       item.leading = control(assets, row.expanded and 'chevron-down' or 'chevron-right', fg, 3)
       item.bold = row.expanded or nil
@@ -155,6 +186,13 @@ function M.rows(opts, rows, ui, assets)
       -- In a tree, a file keeps the space of the chevron it does not have,
       -- so its icon lines up with the folders beside it.
       if ui.mode == 'tree' then item.leading = blank(assets) end
+      if row.tone then
+        local color = require('scm.sidebar_flow').colors[row.tone]
+        local id = 'scm-flow-' .. color:sub(2)
+        assets[id] = '<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><path d="M8 0v16" stroke="' ..
+          color .. '"/><circle cx="8" cy="8" r="3" fill="' .. color .. '"/></svg>'
+        item.leading = id
+      end
       file_icon(item, row.label, 'file', false)
       item.description = row.description and clip(row.description) or nil
       item.strikethrough = row.strikethrough or nil

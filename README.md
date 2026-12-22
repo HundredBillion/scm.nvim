@@ -49,12 +49,17 @@ A file that is staged and then edited again appears in both Staged Changes and
 Changes. A deleted file is struck through. The Committed group has no
 counterpart in VS Code; it is SCM's own.
 
-The view is a flat list, each file followed by its directory, or a tree with
-single-child folders joined into one row. Switch with `t`, the list/tree
-button in the "Changes" header, or `view = "tree"` in `opts` to start in the
-tree.
+Flow opens by default. Within each Git group, expand a colored layer with
+`l` or fold it with `h`. Read from the interface down to storage and system
+code. Tests have their own section. Paths suggest architectural roles only.
+For a particular execution path, use the Flow Map in the diff. Flow adds
+chapter titles when a current Story is loaded and makes no model requests
+of its own. Wide explanation panes compare Before and After side by side.
 
-A third press of `t` tells the branch's Story in place of the Committed
+Press `t` or use the view button to cycle through Flow, Tree, Story (when
+enabled), and List. Set `view = "list"` to start with the flat file list.
+
+A second press of `t` from Flow tells the branch's Story in place of the Committed
 files: one line saying what the change does, then Chapters of changes that
 belong together, each an indented call tree in the order the code runs.
 `╰ ○ child_command` is a changed call not read yet, `●` one already read, `◌`
@@ -134,8 +139,7 @@ A value an Explainer guessed, not seen in a run, always says `predicted`.
 
 ### Automatic Stories and explanations
 
-Set `story_auto = true` in SCM's setup options to open Source Control in
-Story view and generate a Story on first use. SCM sends a bounded diff to
+Set `story_auto = true` in SCM's setup options to generate a Story on first use. SCM sends a bounded diff to
 the configured Explainer. The Story and changed-line explanations are saved
 together in the local DCP store. The explanation appears below the line
 under the cursor when SCM has one for that line.
@@ -196,7 +200,7 @@ else.
 | `x` | Discard the changes to a file under Changes, after confirming. |
 | `c` | Type a commit message. |
 | Ctrl-Enter (⌘Enter in the dock) | Commit. |
-| `t` | Switch between list, tree and the branch's Story. |
+| `t` | Cycle Flow, Tree, Story and List. |
 | `f` | In the Story, list the full stack, or only the changed calls again. |
 | `m` | Open the menu: view, refresh, commit, stage all, unstage all. |
 | `r` | Refresh. |
@@ -357,7 +361,7 @@ than your colour scheme's own.
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `renderer` | `"auto"` | `auto`, `terminal`, or `sprite`. |
-| `view` | `"list"` | `list` or `tree`. |
+| `view` | `"flow"` | `flow`, `tree`, `story` or `list`. |
 | `group_limit` | `1000` | Most files one group lists. The group's count stays the true total and a last row says how many are left out. In the list, Committed keeps the top of the stack. |
 | `layers` | built in | The Layers the Committed list is sorted by: a list, or `function(repo)` returning one or nil; see above. |
 | `width` | `36` | Terminal panel width in columns. |

@@ -34,6 +34,7 @@ function M.highlights()
     ScmRolloutValue = {fg = '#9fc4e8'},
     ScmRolloutTest = {fg = '#a0a6b0'},
     ScmRolloutOutput = {fg = '#7fc9c0'},
+    ScmFlowBefore = {fg='#ffabb7'}, ScmFlowAfter = {fg='#83efca'},
     ScmRolloutText = {fg = '#b4b9c2'},
     ScmRolloutGuess = {fg = '#9b8a6a', italic = true},
     ScmRolloutWarn = {fg = '#d9a35c'},
@@ -139,7 +140,18 @@ function M.update(win)
     local fact = now or was
     local gist = auto_explanation and fact and fact.why and fact.why.gist
     if gist then
-      vim.api.nvim_buf_set_extmark(buf, ns, row - 1, 0, {virt_lines = {{{'  ' .. gist, 'ScmRolloutText'}}}})
+      local width = math.min(96, vim.api.nvim_win_get_width(win) - 12)
+      local lines = {{{'  ' .. gist, 'ScmRolloutText'}}}
+      if width >= 60 and fact.why.before then
+        lines = require('scm.review.pane').compare(fact.why.before, gist, width)
+      end
+      if width >= 40 and fact.why.detail then
+        local parts = require('scm.ui').wrap(fact.why.detail, width)
+        for i=1,math.min(3,#parts) do
+          lines[#lines+1] = {{parts[i] .. (i==3 and #parts>3 and '…' or ''), 'ScmRolloutText'}}
+        end
+      end
+      vim.api.nvim_buf_set_extmark(buf, ns, row - 1, 0, {virt_lines=lines})
     end
     local whisper = Facts.whisper(now, was)
     if whisper then
