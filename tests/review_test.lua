@@ -389,6 +389,13 @@ for _, row in ipairs(vim.api.nvim_buf_get_lines(vim.api.nvim_win_get_buf(bar_win
 end
 local strip = require('scm.review.strip').window()
 assert(strip and vim.api.nvim_win_get_height(strip) == 1, 'a short editor shows one row of the flow map under the diff')
+-- WinEnter can still see the diff buffer while Lazy opens its float.
+do
+  local popup = vim.api.nvim_open_win(vim.api.nvim_create_buf(false, true), true,
+    {relative='editor', row=1, col=1, width=70, height=18, style='minimal'})
+  assert(require('scm.review.strip').window() == strip, 'opening a float preserves the diff strip')
+  vim.api.nvim_win_close(popup, true)
+end
 Review.map()
 strip = require('scm.review.strip').window()
 assert(strip and vim.api.nvim_win_get_height(strip) > 5, 'and \\m opens the whole map')
