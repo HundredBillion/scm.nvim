@@ -149,7 +149,8 @@ local function file_row(add, e, group, f, depth, in_tree)
     entry = e, group = group, fentry = f.fentry, path = f.path, file = e.path .. "/" .. f.path,
     -- A staged rename is unstaged under both of its names.
     paths = group == "staged" and f.fentry.orig and { f.path, f.fentry.orig } or { f.path },
-    label = name, description = not in_tree and dir or nil, badge = f.badge,
+    tone = f.tone, label = name, badge = f.badge,
+    description = f.title and (f.title .. (dir and ' · ' .. dir or '')) or (not in_tree and dir or nil),
     strikethrough = f.gone or nil, untracked = untracked or nil,
     actions = intent_to_add and INTENT_TO_ADD_ACTIONS or FILE_ACTIONS[group],
   })
@@ -230,7 +231,7 @@ local function repo_row(add, e, collapsed)
 end
 
 -- Flatten Repo Entries into the rows of the Panel. `ui` is presentation state:
---   mode       "list" (default), "tree", or "story": the Committed group tells
+--   mode       "list" (default), "flow", "tree", or "story": the Committed group tells
 --              the branch's Story, when there is one, instead of listing files
 --   stories    repository path -> its Story (see scm.story)
 --   reading    repository path -> where the reader is in its Story
@@ -350,6 +351,8 @@ function M.rows(entries, ui)
             for _, f in ipairs(members) do
               file_row(add, e, group.key, f, base + 1, false)
             end
+          elseif group_open and mode == "flow" then
+            require("scm.sidebar_flow").rows(add, e, group.key, members, base + 1, ui, file_row)
           elseif group_open and mode == "tree" then
             tree_rows(add, e, group.key, members, base + 1, collapsed)
           elseif group_open then

@@ -23,7 +23,7 @@ local function prompt(diff, partial, style)
     'Return only JSON with gist, chapters and lines. Each chapter has title and calls in execution order.',
     'Each call has name, repo-relative path, line and optional last and children. Use new-side line numbers.',
     'For changes without added lines, return an empty chapter list and explain the change in the gist.',
-    'Each lines item has path, line, gist and optional before and detail. Explain representative changed lines and their purpose.',
+    'Each lines item has path, line, gist and optional before and detail. For changed behavior use before and gist for the old and new results on the same example input. Label hypothetical outputs as examples. In detail explain why this matters and any fallback. Qualify inferred intent.',
     'Keep it concise. Use only paths and line numbers supported by the diff. Do not invent test results.',
     partial and 'This diff is truncated. Summarize only the visible changes.' or '',
     type(style) == 'string' and ('Explanation style: ' .. style:sub(1, 512)) or '',

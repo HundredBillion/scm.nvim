@@ -296,7 +296,7 @@ local function select_parent(state, index)
 end
 local function menu(state)
   local items = {
-    {({list='View as Tree', tree=options.story and 'View as Story' or 'View as List', story='View as List'})[state.ui.mode]
+    {({list='View as Flow', flow='View as Tree', tree=options.story and 'View as Story' or 'View as List', story='View as List'})[state.ui.mode]
       or 'View as Tree', 'view'},
     {'Refresh', 'refresh'}, {'Commit', 'commit'},
     {'Stage All Changes', 'stage_all'}, {'Unstage All Changes', 'unstage_all'},
@@ -471,8 +471,8 @@ local function action(state, name, index, arg)
     vim.notify('SCM: No file explorer is connected, so there\'s nothing to open. See "Connecting a file explorer" in the README.',
       vim.log.levels.INFO)
   elseif name == 'view' then
-    -- List, then tree, then the Story when something can tell one.
-    local next_mode = {list='tree', tree=options.story and 'story' or 'list', story='list'}
+    -- Keep Tree and Story one and two presses from Flow.
+    local next_mode = {list='flow', flow='tree', tree=options.story and 'story' or 'list', story='list'}
     state.ui.mode = next_mode[state.ui.mode] or 'list'
     if state.ui.mode == 'story' and not options.story_auto then ask_stories(state) end
     render(state)
@@ -549,7 +549,7 @@ function M.toggle()
   local state = {root=root, tab=vim.api.nvim_get_current_tabpage(), editor=vim.api.nvim_get_current_win(),
     entries=core.cached(root) or {}, selected=1,
     asked={}, story_deadlines={}, story_requests={}, story_entries={},
-    ui={mode=options.story_auto and 'story' or (options.view == 'tree' and 'tree' or 'list'),
+    ui={mode=options.view or 'flow',
       automatic_story=options.story_auto, story_status={}, collapsed={}, messages={}, folded=false,
       limit=options.group_limit, layers=options.layers, stories={}, reading={}}}
   active = state
@@ -605,6 +605,9 @@ function M.setup(opts)
   assert(options.layers == nil or type(options.layers) == 'table' or type(options.layers) == 'function',
     'SCM option layers must be a list of Layers or a function')
   local function highlights()
+  for i, color in ipairs(require('scm.sidebar_flow').colors) do
+    vim.api.nvim_set_hl(0, 'ScmFlow' .. i, {default=true, fg=color, bold=true})
+  end
   for name, value in pairs({ScmBackground={bg='#181818',fg='#cccccc'}, ScmSelection={bg='#04395e'},
     ScmModified={fg='#e2c08d'}, ScmAdded={fg='#81b88b'}, ScmDeleted={fg='#c74e39'},
     ScmRenamed={fg='#73c991'}, ScmUntracked={fg='#73c991'},
@@ -655,7 +658,7 @@ function M.setup(opts)
   policy.warm(options, function(root)
     -- The native Panel also finds its icons ahead of the first open.
     if options ~= warmed_for or options.renderer == 'terminal' or not pcall(require, 'sprite') then return end
-    local mode = options.view == 'tree' and 'tree' or 'list'
+    local mode = options.view or 'flow'
     local rows = model.rows(core.cached(root) or {}, {mode=mode, limit=options.group_limit, layers=options.layers})
     pcall(require('scm.views.sprite').prewarm, options, rows, {mode=mode})
   end)

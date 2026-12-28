@@ -48,8 +48,12 @@ local function line(row, ui, width)
   local chevron = '  '
   if row.expanded ~= nil then chevron = row.expanded and '▾ ' or '▸ '
   elseif kind == 'file' and ui.mode ~= 'tree' then chevron = '' end
+  if row.tone and kind == 'file' then chevron = '│ ' end
   local text = ' ' .. pad .. chevron .. label
   local marks = {}
+  if row.tone then
+    marks[#marks+1] = {#pad+1, kind == 'layer' and #text or #pad+1+#chevron, 'ScmFlow' .. row.tone}
+  end
   if kind == 'repo' then marks[#marks + 1] = {0, #text, row.error and 'DiagnosticWarn' or 'Title'}
   elseif kind == 'file' and row.strikethrough then marks[#marks + 1] = {#text - #label, #text, 'ScmStrike'} end
   if row.description and row.description ~= '' then

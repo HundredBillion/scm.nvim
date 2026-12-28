@@ -43,10 +43,10 @@ row_callbacks[1]()
 assert(focused==1, 'row acknowledgement does not steal focus back')
 assert(vim.wait(5000, function() return renders>=2 end), 'Git refresh reaches native dock')
 row_callbacks[2]()
--- Rows: commit box, Commit button, the Changes group, then hello.lua.
+-- Rows: commit box, Commit button, the Changes group, Logic layer, then hello.lua.
 assert(dock.rows_value[1].kind=='input' and dock.rows_value[2].kind=='button', 'commit box and button lead the rows')
-assert(dock.rows_value[4].text=='hello.lua' and dock.rows_value[4].badge.text=='U', 'file row carries its status letter')
-for _=1,3 do
+assert(dock.rows_value[5].text=='hello.lua' and dock.rows_value[5].badge.text=='U', 'file row carries its status letter')
+for _=1,4 do
   request.on_event({type='input', key='down'})
   row_callbacks[#row_callbacks]()
 end

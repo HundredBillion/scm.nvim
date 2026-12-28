@@ -122,6 +122,20 @@ M.FOOTER = {{' K', 'ScmReviewPaneKey'}, {' more · ', 'ScmReviewPaneLabel'}, {'\
 
 local EDGE = {'▏ ', 'ScmReviewPaneEdge'}
 
+-- Use the same comparison in the floating review and the DCP inline note.
+function M.compare(before, now, width)
+  local half = math.floor((width - 3) / 2)
+  local left, right = M.wrap(before, half), M.wrap(now, half)
+  local rows = {}
+  local function pair(a, b)
+    rows[#rows+1] = {{a, 'ScmFlowBefore'}, {(' '):rep(math.max(0, half-cells(a))) .. ' │ ', 'Comment'},
+      {b, 'ScmFlowAfter'}}
+  end
+  pair('Before', 'After')
+  for i=1,math.max(#left,#right) do pair(left[i] or '', right[i] or '') end
+  return rows
+end
+
 -- The Pane for `about` as rows of {text, highlight} pieces, `width` cells
 -- wide and at most `room` rows, the empty rows above and below counted. A
 -- row with `tint` is part of "if paused here": a warm block with an amber
@@ -164,8 +178,12 @@ function M.rows(about, width, room, narrow)
     end
   end
   local head = {}
-  if about.before then labelled('was', about.before, 'ScmReviewPaneText', head, 5) end
-  if about.now then labelled('now', about.now, 'ScmReviewPaneGist', head, 5) end
+  if width >= 60 and about.before and about.now then
+    head = M.compare(about.before, about.now, width)
+  else
+    if about.before then labelled('was', about.before, 'ScmReviewPaneText', head, 5) end
+    if about.now then labelled('now', about.now, 'ScmReviewPaneGist', head, 5) end
+  end
   local tail = {}
   local values = about.paused and about.paused.values or {}
   if about.paused then

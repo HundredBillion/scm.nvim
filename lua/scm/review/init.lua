@@ -413,15 +413,16 @@ local function draw_pane(win, view, state)
   local narrow = info.width < Pane.NARROW
   local pane = panes[win] or {}
   panes[win] = pane
-  local need = #Pane.rows(about, Pane.WIDTH, math.huge, narrow) + 2
+  local pane_width = info.width >= 130 and about.before and about.now and 64 or Pane.WIDTH
+  local need = #Pane.rows(about, pane_width, math.huge, narrow) + 2
   local side, room = Pane.place(need, at, info.height, pane.where, bar_height(win))
   if room < 3 then hide_pane(win, state); return end
   pane.where = side
-  local rows, alone = Pane.rows(about, Pane.WIDTH, room - 2, narrow)
+  local rows, alone = Pane.rows(about, pane_width, room - 2, narrow)
   local title = Pane.title(about)
   local pad = (' '):rep(Pane.PAD)
   -- A Pane that stands alone in a narrow window is no wider than its words and title.
-  local text_width = Pane.WIDTH
+  local text_width = pane_width
   if alone then
     text_width = 0
     for _, piece in ipairs(rows[1]) do text_width = text_width + Ui.cells(piece[1]) end
