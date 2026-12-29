@@ -88,6 +88,9 @@ end
 -- The diff the cursor is in: its window, view and state.
 local function here()
   local win = vim.api.nvim_get_current_win()
+  -- WinEnter fires before a new float receives its own buffer. It may still
+  -- show the diff, but cannot own the split underneath it.
+  if vim.api.nvim_win_get_config(win).relative ~= '' then return nil end
   local view = lookup(vim.api.nvim_win_get_buf(win))
   if not view then return nil end
   return win, view, state_of(view)
